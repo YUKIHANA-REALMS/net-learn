@@ -16,6 +16,10 @@
     ws: null,
     wsTimer: null,
     pendingContextMessage: null,
+    onlineUserIds: new Set(),
+    presence: new Map(),
+    profileCache: new Map(),
+    recording: null,
   };
 
   // --- Elements ---
@@ -40,6 +44,7 @@
   const modalFooter = $('modalFooter');
   const settingsOverlay = $('settingsOverlay');
   const contextMenu = $('messageContextMenu');
+  const profileOverlay = $('profileOverlay');
   const toastWrap = $('toastWrap');
 
   // --- Utils ---
@@ -79,6 +84,21 @@
   function avatarNode(url, name) {
     if (url) return `<img src="${escapeHtml(url)}" alt="">`;
     return `<span>${escapeHtml(initials(name))}</span>`;
+  }
+
+  // Keep the mobile soft keyboard up while chatting (focus must be restored synchronously
+  // on submit and after any DOM re-render, otherwise Android IME dismisses the keyboard).
+  function keepComposerFocus() {
+    try {
+      if (document.activeElement !== messageInput) messageInput.focus({ preventScroll: true });
+    } catch {
+      if (document.activeElement !== messageInput) messageInput.focus();
+    }
+    requestAnimationFrame(() => {
+      if (document.activeElement !== messageInput) {
+        try { messageInput.focus({ preventScroll: true }); } catch { messageInput.focus(); }
+      }
+    });
   }
 
   async function api(path, opts={}) {
@@ -134,6 +154,7 @@
   function applyMe() {
     const me = state.me;
     if (!me) return;
+    state.profileCache.delete(Number(me.id));
     $('meName').textContent = me.nickname || me.username;
     $('meStatus').textContent = me.status_text || 'Online';
     const av = $('meAvatar');
@@ -183,11 +204,19 @@
     const o = chat.other_user || {};
     return chat.nickname_override || o.nickname || o.username || 'Direct Message';
   }
-  function chatPreview(chat) {
-    const lm = chat.last_message;
+  function msgPreviewText(lm) {
     if (!lm) return 'No messages yet';
     if (lm.deleted) return 'Message deleted';
+    if (lm.kind === 'image') return '📷 Photo';
+    if (lm.kind === 'video') return '🎬 Video';
+    if (lm.kind === 'audio') return '🎵 Audio';
+    if (lm.kind === 'voice') return '🎤 Voice note';
+    if (lm.kind === 'file') return '📎 ' + (lm.attachment_name || 'File');
+    if (lm.kind === 'location') return '📍 Location';
     return lm.content || '';
+  }
+  function chatPreview(chat) {
+    return msgPreviewText(chat.last_message);
   }
   function chatAvatar(chat) {
     if (chat.type === 'group') return { url: '', name: chat.name || 'G' };
@@ -205,21 +234,38 @@
     });
   }
 
+  function isOnline(userId) { return state.onlineUserIds.has(Number(userId)); }
+  function formatLastSeen(iso) {
+    if (!iso) return 'last seen recently';
+    const d = new Date(iso);
+    if (Number.isNaN(d.getTime())) return 'last seen recently';
+    const diff = Date.now() - d.getTime();
+    if (diff < 60_000) return 'last seen just now';
+    if (diff < 3600_000) return `last seen ${Math.floor(diff/60000)} min ago`;
+    const sameDay = new Date().toDateString() === d.toDateString();
+    if (sameDay) return `last seen today at ${d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}`;
+    return `last seen ${d.toLocaleDateString([], {month:'short', day:'numeric'})} ${d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}`;
+  }
+
   function chatItemHtml(chat) {
     const av = chatAvatar(chat);
     const active = chat.id === state.activeChatId ? 'active' : '';
     const time = chat.last_message?.created_at ? fmtTime(chat.last_message.created_at) : '';
     const unread = chat.unread_count > 0 ? `<span class="unread-badge">${chat.unread_count}</span>` : '';
     const lock = chat.locked ? ' 🔒' : '';
+    const online = chat.type === 'dm' && chat.other_user?.id && isOnline(chat.other_user.id);
+    const avatar = chat.type === 'dm'
+      ? `<div class="avatar-wrap">${avatarHtml(av.url, av.name, 'avatar')}${online ? '<span class="online-dot"></span>' : ''}</div>`
+      : avatarHtml(av.url, av.name, 'avatar');
     return `
       <div class="chat-item ${active}" data-chat-id="${chat.id}">
-        ${avatarHtml(av.url, av.name, 'avatar')}
+        ${avatar}
         <div class="chat-item-text">
           <div class="chat-item-top">
             <span class="chat-item-name">${escapeHtml(chatDisplayName(chat))}${lock}</span>
             <span class="chat-item-time">${escapeHtml(time)}</span>
           </div>
-          <div class="chat-item-preview">${escapeHtml(chatPreview(chat))}${unread}</div>
+          <div class="chat-item-preview"><span>${escapeHtml(chatPreview(chat))}</span>${unread}</div>
         </div>
       </div>`;
   }
@@ -237,6 +283,7 @@
     messagesEl.appendChild(emptyState);
     emptyState.style.display = 'block';
     updateReplyPreview();
+    applyChatTheme();
   }
 
   async function openChat(chatId) {
@@ -267,17 +314,22 @@
   function updateChatHeader() {
     const chat = state.activeChat;
     if (!chat) return;
-    // find chat list item for name/avatar
     const listChat = state.chats.find(c => c.id === chat.id);
     const name = listChat ? chatDisplayName(listChat) : (chat.type === 'group' ? chat.name : 'Direct Message');
     chatTitle.textContent = name;
+    const headerInfo = chatTitle.closest('.chat-header-info');
     if (chat.type === 'group') {
+      if (headerInfo) headerInfo.classList.remove('clickable');
       chatSubtitle.textContent = `${state.members.length} members`;
       chatHeaderAvatar.innerHTML = '<span>#</span>';
     } else {
       const other = state.members.find(m => m.id !== state.me.id) || listChat?.other_user || {};
-      chatSubtitle.textContent = other.status_text || ('@' + (other.username || 'user'));
-      chatHeaderAvatar.innerHTML = other.pfp_url ? `<img src="${escapeHtml(other.pfp_url)}" alt="">` : `<span>${escapeHtml(initials(name))}</span>`;
+      const online = other?.id && isOnline(other.id);
+      const lastSeen = state.presence.get(Number(other?.id)) || other?.last_seen;
+      chatSubtitle.textContent = online ? 'online' : formatLastSeen(lastSeen);
+      const avatarInner = other.pfp_url ? `<img src="${escapeHtml(other.pfp_url)}" alt="">` : `<span>${escapeHtml(initials(name))}</span>`;
+      chatHeaderAvatar.innerHTML = `<div class="chat-header-avatar-wrap"><div class="chat-header-avatar">${avatarInner}</div>${online ? '<span class="online-dot"></span>' : ''}</div>`;
+      if (headerInfo) headerInfo.classList.toggle('clickable', !!other?.id);
     }
     applyChatTheme();
   }
@@ -306,9 +358,7 @@
   }
 
   async function loadMessages(chatId) {
-    const pin = state.unlockedChats.has(chatId) ? (state._pins && state._pins.get(chatId)) : null;
-    // We don't store PINs. For locked chats, we unlock via /unlock then fetch without pin is blocked by server.
-    // So we need to pass pin in query. We'll ask for it and store in memory for this session only.
+    // PINs are kept in memory only for this tab session.
     let url = `/api/chats/${chatId}/messages?limit=150`;
     if (state.activeChat && state.activeChat.locked) {
       const pinVal = sessionPinFor(chatId);
@@ -320,6 +370,10 @@
       if (state.activeChatId !== chatId) return;
       state.messages = data.messages || [];
       renderMessages();
+      // mark read after loading
+      if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+        state.ws.send(JSON.stringify({ type: 'mark_read', chat_id: chatId }));
+      }
     } catch (e) {
       if (e.status === 403 && e.data && e.data.locked) {
         state.unlockedChats.delete(chatId);
@@ -364,6 +418,7 @@
 
   function renderMessages() {
     if (!state.activeChatId) { resetActiveChat(); return; }
+    const composerFocused = document.activeElement === messageInput;
     if (!state.messages.length) {
       messagesEl.innerHTML = `
         <div class="empty-state">
@@ -371,6 +426,7 @@
           <h2>No messages yet</h2>
           <p>Say hello to start the conversation.</p>
         </div>`;
+      if (composerFocused) keepComposerFocus();
       return;
     }
     let html = '';
@@ -386,40 +442,78 @@
     messagesEl.innerHTML = html;
     messagesEl.scrollTop = messagesEl.scrollHeight;
     bindMessageEvents();
+    if (composerFocused) keepComposerFocus();
   }
 
   function messageHtml(msg) {
     const mine = msg.user_id === state.me.id;
     const name = msg.nickname || msg.username || 'User';
     const deleted = !!msg.deleted;
-    const content = deleted ? 'This message was deleted.' : escapeHtml(msg.content);
-    const reply = msg.reply_to ? `
-      <div class="reply-snippet">
-        <strong>${escapeHtml(msg.reply_nickname || 'User')}</strong>
-        <span>${escapeHtml((msg.reply_content || '').slice(0, 120))}</span>
-      </div>` : '';
-    const edited = msg.edited_at && !deleted ? '<span class="msg-edited">(edited)</span>' : '';
+    const replyText = msg.reply_kind === 'image' ? 'Photo' : msg.reply_kind === 'video' ? 'Video' : msg.reply_kind === 'audio' ? 'Audio' : msg.reply_kind === 'voice' ? 'Voice note' : msg.reply_kind === 'file' ? (msg.reply_attachment_name || 'File') : msg.reply_kind === 'location' ? 'Location' : (msg.reply_content || '');
+    const reply = msg.reply_to ? `<div class="reply-snippet"><strong>${escapeHtml(msg.reply_nickname || 'User')}</strong><span>${escapeHtml(String(replyText).slice(0, 120))}</span></div>` : '';
+    const edited = msg.edited_at && !deleted ? '<div class="msg-edited">(edited)</div>' : '';
     const pin = msg.pinned ? '<div class="pin-tag">📌 Pinned</div>' : '';
     const reactions = (msg.reactions || []).map(r => `
       <button class="reaction-chip ${r.mine ? 'mine' : ''}" data-react-msg="${msg.id}" data-emoji="${escapeHtml(r.emoji)}">
         ${escapeHtml(r.emoji)} ${r.count}
       </button>`).join('');
+
+    let bodyHtml = '';
+    if (deleted) {
+      bodyHtml = `<div class="msg-content">This message was deleted.</div>`;
+    } else if (msg.kind === 'image' && msg.attachment_url) {
+      bodyHtml = `${msg.content ? `<div class="msg-content">${escapeHtml(msg.content)}</div>` : ''}<div class="msg-media"><img class="msg-image" src="${escapeHtml(msg.attachment_url)}" alt="${escapeHtml(msg.attachment_name || 'image')}" loading="lazy" /></div>`;
+    } else if (msg.kind === 'video' && msg.attachment_url) {
+      bodyHtml = `${msg.content ? `<div class="msg-content">${escapeHtml(msg.content)}</div>` : ''}<div class="msg-media"><video class="msg-video" controls preload="metadata" src="${escapeHtml(msg.attachment_url)}"></video></div>`;
+    } else if ((msg.kind === 'audio' || msg.kind === 'voice') && msg.attachment_url) {
+      const label = msg.kind === 'voice' ? 'Voice note' : (msg.attachment_name || 'Audio');
+      bodyHtml = `<div class="msg-content">${escapeHtml(label)}</div><div class="msg-media"><audio class="msg-audio" controls preload="metadata" src="${escapeHtml(msg.attachment_url)}"></audio></div>`;
+    } else if (msg.kind === 'file' && msg.attachment_url) {
+      bodyHtml = `${msg.content ? `<div class="msg-content">${escapeHtml(msg.content)}</div>` : ''}<div class="msg-media"><a class="msg-file" href="${escapeHtml(msg.attachment_url)}" target="_blank" rel="noopener"><span>📎</span><span class="msg-file-name">${escapeHtml(msg.attachment_name || 'File')}</span></a></div>`;
+    } else if (msg.kind === 'location') {
+      let loc = null;
+      try { loc = JSON.parse(msg.content || '{}'); } catch {}
+      const lat = Number(loc?.lat); const lng = Number(loc?.lng);
+      const has = Number.isFinite(lat) && Number.isFinite(lng);
+      const href = has ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(lat)}&mlon=${encodeURIComponent(lng)}#map=16/${encodeURIComponent(lat)}/${encodeURIComponent(lng)}` : '#';
+      const label = loc?.label || 'Shared location';
+      bodyHtml = `<div class="msg-content">📍 ${escapeHtml(label)}</div>${has ? `<div class="msg-media"><a class="msg-location" href="${href}" target="_blank" rel="noopener">Open map (${lat.toFixed(5)}, ${lng.toFixed(5)})</a></div>` : ''}`;
+    } else {
+      bodyHtml = `<div class="msg-content">${escapeHtml(msg.content || '')}</div>`;
+    }
+
+    const seen = mine && !deleted && Number(msg.seen_count || 0) > 0 ? `<div class="msg-seen">Seen</div>` : '';
+
     return `
       <div class="msg ${mine ? 'me' : ''} ${deleted ? 'deleted' : ''} ${msg.pinned ? 'pinned' : ''}" data-msg-id="${msg.id}">
-        <div class="msg-avatar">${msg.pfp_url ? `<img src="${escapeHtml(msg.pfp_url)}" alt="">` : escapeHtml(initials(name))}</div>
+        <div class="msg-avatar" data-profile-user="${msg.user_id}" title="View profile" role="button" tabindex="0">${msg.pfp_url ? `<img src="${escapeHtml(msg.pfp_url)}" alt="">` : escapeHtml(initials(name))}</div>
         <div class="msg-body">
           <div class="msg-meta">
             <span class="msg-name">${escapeHtml(name)}</span>
             <span>${escapeHtml(fmtTime(msg.created_at))}</span>
           </div>
           ${pin}
-          <div class="msg-bubble" data-bubble-id="${msg.id}">${reply}<span class="msg-content">${content}</span>${edited}</div>
+          <div class="msg-bubble" data-bubble-id="${msg.id}">${reply}${bodyHtml}${edited}${seen}</div>
           ${reactions ? `<div class="reactions">${reactions}</div>` : ''}
         </div>
       </div>`;
   }
 
   function bindMessageEvents() {
+    // profile avatar clicks (own or other user)
+    messagesEl.querySelectorAll('[data-profile-user]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        openProfilePopup(Number(el.dataset.profileUser));
+      });
+      el.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault();
+          openProfilePopup(Number(el.dataset.profileUser));
+        }
+      });
+    });
+
     // reaction clicks
     messagesEl.querySelectorAll('[data-react-msg]').forEach(btn => {
       btn.addEventListener('click', async (e) => {
@@ -451,7 +545,7 @@
     state.pendingContextMessage = msg;
     const mine = msg.user_id === state.me.id;
     // show/hide edit/delete based on ownership
-    contextMenu.querySelector('[data-msg-action="edit"]').style.display = (mine && !msg.deleted) ? '' : 'none';
+    contextMenu.querySelector('[data-msg-action="edit"]').style.display = (mine && !msg.deleted && (msg.kind || 'text') === 'text') ? '' : 'none';
     contextMenu.querySelector('[data-msg-action="delete"]').style.display = (mine && !msg.deleted) ? '' : 'none';
     contextMenu.querySelector('[data-msg-action="reply"]').style.display = !msg.deleted ? '' : 'none';
     contextMenu.querySelector('[data-msg-action="pin"]').style.display = !msg.deleted ? '' : 'none';
@@ -543,25 +637,47 @@
     }
     replyPreview.classList.remove('hidden');
     replyPreviewName.textContent = state.replyTo.nickname || state.replyTo.username || 'User';
-    replyPreviewContent.textContent = state.replyTo.content || '';
+    replyPreviewContent.textContent = String(msgPreviewText(state.replyTo)).slice(0, 160);
   }
   $('cancelReplyBtn').addEventListener('click', () => { state.replyTo = null; updateReplyPreview(); });
 
-  composerForm.addEventListener('submit', async (e) => {
-    e.preventDefault();
+  // Prevent mobile IME from treating Enter as "Done" and collapsing the keyboard.
+  messageInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+      e.preventDefault();
+      sendTextMessage();
+    }
+  });
+
+  let sendingText = false;
+  async function sendTextMessage() {
+    if (sendingText) return;
     const content = messageInput.value.trim();
-    if (!content || !state.activeChatId) return;
+    if (!content || !state.activeChatId) { keepComposerFocus(); return; }
+    sendingText = true;
     messageInput.value = '';
     const payload = { content };
     if (state.replyTo) payload.reply_to = state.replyTo.id;
+    keepComposerFocus(); // synchronously, inside the user gesture
     try {
       await api(`/api/chats/${state.activeChatId}/messages`, { method: 'POST', body: JSON.stringify(payload) });
       state.replyTo = null;
       updateReplyPreview();
+      keepComposerFocus();
     } catch (err) {
       toast(err.message, 'error');
       messageInput.value = content;
+      keepComposerFocus();
+    } finally {
+      sendingText = false;
+      keepComposerFocus();
     }
+  }
+
+  composerForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    keepComposerFocus();
+    sendTextMessage();
   });
 
   // typing
@@ -576,14 +692,15 @@
 
   function showTyping() {
     const names = Array.from(state.typingUsers.values()).filter(v => v.chatId === state.activeChatId).map(v => v.name);
-    typingIndicator.textContent = names.length ? `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} typing...` : '';
+    if (!names.length) { typingIndicator.innerHTML = ''; return; }
+    typingIndicator.innerHTML = `${escapeHtml(names.join(', '))} ${names.length === 1 ? 'is' : 'are'} typing <span class="typing-dots"><span></span><span></span><span></span></span>`;
   }
 
   // Emoji picker (composer)
   const emojis = ['😀','😁','😂','🤣','😊','😍','😎','😮','😢','😡','👍','👎','🔥','🎉','✅','❤️','🙏','💯','🤔','👀','✨','💡','🚀','📌'];
   const emojiPicker = $('emojiPicker');
   emojiPicker.innerHTML = emojis.map(e => `<button type="button" data-emoji="${e}">${e}</button>`).join('');
-  $('emojiBtn').addEventListener('click', (e) => { e.stopPropagation(); emojiPicker.classList.toggle('hidden'); });
+  $('emojiBtn').addEventListener('click', (e) => { e.stopPropagation(); emojiPicker.classList.toggle('hidden'); $('attachMenu').classList.add('hidden'); });
   emojiPicker.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-emoji]');
     if (!btn) return;
@@ -591,6 +708,109 @@
     messageInput.focus();
   });
   document.addEventListener('click', (e) => { if (!emojiPicker.contains(e.target) && e.target.id !== 'emojiBtn') emojiPicker.classList.add('hidden'); });
+
+  // Attachments
+  const attachMenu = $('attachMenu');
+  const fileInputImageVideo = $('fileInputImageVideo');
+  const fileInputAny = $('fileInputAny');
+  const fileInputAudio = $('fileInputAudio');
+
+  $('attachBtn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (!state.activeChatId) return toast('Open a chat first.', 'warn');
+    attachMenu.classList.toggle('hidden');
+    emojiPicker.classList.add('hidden');
+  });
+  document.addEventListener('click', (e) => { if (!attachMenu.contains(e.target) && e.target.id !== 'attachBtn') attachMenu.classList.add('hidden'); });
+
+  async function uploadAttachment(file, kind='') {
+    if (!state.activeChatId || !file) return;
+    if (file.size > 25 * 1024 * 1024) return toast('File is too large (max 25MB).', 'error');
+    const fd = new FormData();
+    fd.append('file', file);
+    if (kind) fd.append('kind', kind);
+    if (state.replyTo) fd.append('reply_to', String(state.replyTo.id));
+    const caption = messageInput.value.trim();
+    if (caption) fd.append('content', caption);
+    try {
+      const res = await fetch(`/api/chats/${state.activeChatId}/messages`, {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + token },
+        body: fd
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Upload failed');
+      messageInput.value = '';
+      state.replyTo = null;
+      updateReplyPreview();
+    } catch (err) { toast(err.message, 'error'); }
+    finally { keepComposerFocus(); }
+  }
+
+  attachMenu.addEventListener('click', async (e) => {
+    const btn = e.target.closest('[data-attach]');
+    if (!btn) return;
+    attachMenu.classList.add('hidden');
+    const type = btn.dataset.attach;
+    if (type === 'image_video') fileInputImageVideo.click();
+    if (type === 'file') fileInputAny.click();
+    if (type === 'audio') fileInputAudio.click();
+    if (type === 'voice') startVoiceRecording();
+    if (type === 'location') shareLocation();
+  });
+
+  fileInputImageVideo.addEventListener('change', async () => { const f = fileInputImageVideo.files[0]; if (f) await uploadAttachment(f); fileInputImageVideo.value=''; });
+  fileInputAny.addEventListener('change', async () => { const f = fileInputAny.files[0]; if (f) await uploadAttachment(f); fileInputAny.value=''; });
+  fileInputAudio.addEventListener('change', async () => { const f = fileInputAudio.files[0]; if (f) await uploadAttachment(f, 'audio'); fileInputAudio.value=''; });
+
+  async function shareLocation() {
+    if (!state.activeChatId) return toast('Open a chat first.', 'warn');
+    if (!navigator.geolocation) return toast('Location is not supported on this device.', 'error');
+    toast('Getting your location...', 'success');
+    navigator.geolocation.getCurrentPosition(async (pos) => {
+      try {
+        await api(`/api/chats/${state.activeChatId}/messages`, {
+          method: 'POST',
+          body: JSON.stringify({ kind: 'location', lat: pos.coords.latitude, lng: pos.coords.longitude, content: 'Shared location', reply_to: state.replyTo?.id || null })
+        });
+        state.replyTo = null; updateReplyPreview(); keepComposerFocus();
+      } catch (err) { toast(err.message, 'error'); keepComposerFocus(); }
+    }, (err) => { toast(err?.message || 'Could not get your location. Please allow location permission.', 'error'); keepComposerFocus(); }, { enableHighAccuracy: true, timeout: 10000 });
+  }
+
+  async function startVoiceRecording() {
+    if (!state.activeChatId) return toast('Open a chat first.', 'warn');
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return toast('Voice recording is not supported here.', 'error');
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const chunks = [];
+      const recorder = new MediaRecorder(stream);
+      state.recording = { recorder, stream, chunks, cancelled: false };
+      $('voiceRecordingBar').classList.remove('hidden');
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+      recorder.onstop = async () => {
+        stream.getTracks().forEach(t => t.stop());
+        $('voiceRecordingBar').classList.add('hidden');
+        const wasCancelled = state.recording?.cancelled;
+        state.recording = null;
+        if (wasCancelled) return;
+        const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        const ext = (recorder.mimeType || '').includes('mp4') ? 'm4a' : (recorder.mimeType || '').includes('ogg') ? 'ogg' : 'webm';
+        const file = new File([blob], `voice-note.${ext}`, { type: recorder.mimeType || 'audio/webm' });
+        await uploadAttachment(file, 'voice');
+      };
+      recorder.start();
+    } catch (err) {
+      toast('Could not access microphone.', 'error');
+    }
+  }
+
+  $('cancelVoiceBtn').addEventListener('click', () => {
+    if (state.recording) { state.recording.cancelled = true; try { state.recording.recorder.stop(); } catch {} }
+  });
+  $('stopVoiceBtn').addEventListener('click', () => {
+    if (state.recording) { try { state.recording.recorder.stop(); } catch {} }
+  });
 
   // --- WebSocket ---
   function connectWs() {
@@ -617,20 +837,61 @@
   }
 
   async function handleWs(msg) {
-    if (msg.type === 'hello') return;
+    if (msg.type === 'hello') {
+      (msg.online_user_ids || []).forEach(id => state.onlineUserIds.add(Number(id)));
+      renderChatLists();
+      updateChatHeader();
+      return;
+    }
+    if (msg.type === 'presence') {
+      const uid = Number(msg.user_id);
+      if (msg.online) state.onlineUserIds.add(uid); else state.onlineUserIds.delete(uid);
+      if (msg.last_seen) state.presence.set(uid, msg.last_seen);
+      renderChatLists();
+      updateChatHeader();
+      if (profilePopupUserId && profileOverlay.classList.contains('show')) {
+        const cached = state.profileCache.get(profilePopupUserId);
+        if (cached) renderProfilePopup(cached);
+      }
+      return;
+    }
     if (msg.type === 'chats_changed') {
       await loadChats();
       return;
     }
+    if (msg.type === 'messages_seen') {
+      if (state.activeChatId === msg.chat_id && Number(msg.user_id) !== Number(state.me?.id)) {
+        if (!state.seenBy) state.seenBy = {};
+        if (!state.seenBy[msg.chat_id]) state.seenBy[msg.chat_id] = new Set();
+        state.seenBy[msg.chat_id].add(Number(msg.user_id));
+        const count = state.seenBy[msg.chat_id].size;
+        let changed = false;
+        for (const m of state.messages) {
+          if (m.user_id === state.me.id && !m.deleted && Number(m.seen_count || 0) < count) {
+            m.seen_count = count;
+            changed = true;
+          }
+        }
+        if (changed) renderMessages();
+      }
+      return;
+    }
+    if (msg.type === 'force_logout') {
+      sessionStorage.removeItem('netlearn_token');
+      sessionStorage.removeItem('netlearn_user');
+      window.location.replace('/');
+      return;
+    }
     if (msg.type === 'message_new') {
       if (state.activeChatId === msg.chat_id) {
-        // if locked and not unlocked, ignore content
         if (state.activeChat && state.activeChat.locked && !sessionPinFor(msg.chat_id)) return;
         state.messages.push(msg.message);
-        // keep list bounded
         if (state.messages.length > 300) state.messages = state.messages.slice(-300);
         renderMessages();
-        // mark read by reloading chat list counts (simple)
+        // mark as read
+        if (state.ws && state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(JSON.stringify({ type: 'mark_read', chat_id: msg.chat_id }));
+        }
         loadChats().then(() => { state.activeChatId = msg.chat_id; renderChatLists(); });
       } else {
         loadChats();
@@ -642,12 +903,12 @@
         const idx = state.messages.findIndex(m => m.id === msg.message.id);
         if (idx >= 0) {
           state.messages[idx] = { ...state.messages[idx], ...msg.message };
-          // keep reactions if not provided
-          if (!msg.message.reactions && state.messages[idx].reactions) msg.message.reactions = state.messages[idx].reactions;
           renderMessages();
         } else {
           loadMessages(msg.chat_id);
         }
+      } else {
+        loadChats();
       }
       return;
     }
@@ -875,22 +1136,35 @@
         </div>
         ${wallpaper ? `<p class="muted small">Current wallpaper set.</p>` : ''}
       `, `
+        ${wallpaper ? '<button class="btn btn-danger" id="removeWallpaperBtn">Remove wallpaper</button>' : ''}
         <button class="btn btn-ghost-dark" id="cancelChatTheme">Cancel</button>
         <button class="btn btn-white" id="saveChatTheme">Save</button>
       `);
       $('cancelChatTheme').onclick = closeModal;
+      if ($('removeWallpaperBtn')) $('removeWallpaperBtn').onclick = async () => {
+        try {
+          await api(`/api/chats/${chatId}/settings`, { method: 'PUT', body: JSON.stringify({ chat_theme: 'dark', chat_wallpaper: '' }) });
+          const d = await api(`/api/chats/${chatId}`); state.activeChat = d.chat;
+          applyChatTheme();
+          closeModal(); toast('Wallpaper removed.', 'success');
+        } catch (err) { toast(err.message, 'error'); }
+      };
       $('saveChatTheme').onclick = async () => {
         const chat_theme = $('chatThemeSelect').value;
         const file = $('chatWallpaperInput').files[0];
         try {
+          let wallpaper = state.activeChat?.chat_wallpaper || '';
           if (file) {
             const fd = new FormData();
             fd.append('wallpaper', file);
             const r = await fetch(`/api/chats/${chatId}/wallpaper`, { method: 'POST', headers: { Authorization: 'Bearer ' + token }, body: fd });
             const data = await r.json().catch(()=>({}));
             if (!r.ok) throw new Error(data.error || 'Upload failed');
+            wallpaper = data.wallpaper || wallpaper;
+            await api(`/api/chats/${chatId}/settings`, { method: 'PUT', body: JSON.stringify({ chat_theme: 'custom', chat_wallpaper: wallpaper }) });
+          } else {
+            await api(`/api/chats/${chatId}/settings`, { method: 'PUT', body: JSON.stringify({ chat_theme, chat_wallpaper: wallpaper }) });
           }
-          await api(`/api/chats/${chatId}/settings`, { method: 'PUT', body: JSON.stringify({ chat_theme, chat_wallpaper: state.activeChat?.chat_wallpaper || '' }) });
           const d = await api(`/api/chats/${chatId}`); state.activeChat = d.chat;
           applyChatTheme();
           closeModal(); toast('Chat theme saved.', 'success');
@@ -905,20 +1179,26 @@
 
   function applyChatTheme() {
     const chat = state.activeChat;
-    // reset
-    messagesEl.style.backgroundImage = '';
-    messagesEl.style.backgroundSize = '';
-    messagesEl.style.backgroundPosition = '';
+    const bg = $('chatBackground');
+    if (bg) {
+      bg.style.backgroundImage = '';
+      bg.style.backgroundSize = '';
+      bg.style.backgroundPosition = '';
+      bg.style.opacity = '';
+      bg.classList.remove('has-wallpaper');
+    }
     messagesEl.style.backgroundColor = '';
     if (!chat) return;
     if (chat.chat_theme === 'light') {
       messagesEl.style.backgroundColor = '#f2f2f2';
-    } else if (chat.chat_theme === 'custom' && chat.chat_wallpaper) {
-      messagesEl.style.backgroundImage = `linear-gradient(rgba(0,0,0,0.45), rgba(0,0,0,0.45)), url('${chat.chat_wallpaper.replace(/'/g, "\\'")}')`;
-      messagesEl.style.backgroundSize = 'cover';
-      messagesEl.style.backgroundPosition = 'center';
-    } else {
-      messagesEl.style.backgroundColor = '';
+    }
+    const wallpaper = chat.chat_wallpaper || '';
+    if (bg && chat.chat_theme === 'custom' && wallpaper) {
+      const safe = wallpaper.replace(/'/g, "\\'");
+      bg.style.backgroundImage = `linear-gradient(rgba(0,0,0,0.42), rgba(0,0,0,0.42)), url('${safe}')`;
+      bg.style.backgroundSize = 'cover';
+      bg.style.backgroundPosition = 'center';
+      bg.classList.add('has-wallpaper');
     }
   }
 
@@ -984,7 +1264,10 @@
       actions.classList.remove('hidden');
       $('manageUserAvatar').innerHTML = u.pfp_url ? `<img src="${escapeHtml(u.pfp_url)}" alt="">` : `<span>${escapeHtml(initials(u.nickname || u.username))}</span>`;
       $('manageUserName').textContent = u.nickname || u.username;
-      $('manageUserUsername').textContent = '@' + u.username;
+      const onlineHere = isOnline(u.id);
+      $('manageUserUsername').textContent = u.is_deleted
+        ? 'Deleted account'
+        : (onlineHere ? 'online' : formatLastSeen(state.presence.get(Number(u.id)) || u.last_seen));
       // load current override from chat settings
       $('manageNicknameOverride').value = (isDm ? (state.activeChat.nickname_override || '') : '');
 
@@ -1047,12 +1330,98 @@
     }
   }
 
+  // --- Profile display pop-up ---
+  let profilePopupUserId = null;
+  function closeProfilePopup() {
+    profilePopupUserId = null;
+    profileOverlay.classList.remove('show');
+    profileOverlay.setAttribute('aria-hidden', 'true');
+  }
+  function renderProfilePopup(user) {
+    const mine = Number(user.id) === Number(state.me?.id);
+    const deleted = !!user.is_deleted && !mine;
+    const me = state.me || {};
+    const displayName = mine ? (me.nickname || me.username || 'You') : (user.nickname || 'Unknown user');
+    $('profileName').textContent = displayName;
+    $('profileUsername').textContent = deleted ? 'Deleted account' : '@' + (mine ? (me.username || '') : (user.username || ''));
+
+    const bannerUrl = mine ? (me.banner_url || '') : (user.banner_url || '');
+    const pfpUrl = mine ? (me.pfp_url || '') : (user.pfp_url || '');
+    const bannerEl = $('profileBanner');
+    bannerEl.style.backgroundImage = bannerUrl ? `url("${String(bannerUrl).replace(/"/g, '\\"')}")` : '';
+    $('profileAvatar').innerHTML = pfpUrl ? `<img src="${escapeHtml(pfpUrl)}" alt="">` : `<span>${escapeHtml(initials(displayName))}</span>`;
+
+    const statusEl = $('profileStatus');
+    if (deleted) {
+      statusEl.textContent = 'Deleted account';
+    } else if (mine) {
+      statusEl.textContent = me.status_text || 'Online';
+    } else if (isOnline(user.id)) {
+      statusEl.innerHTML = '<span class="online-dot"></span><span>Online</span>';
+    } else {
+      statusEl.textContent = formatLastSeen(state.presence.get(Number(user.id)) || user.last_seen);
+    }
+
+    const pronouns = mine ? (me.pronouns || '') : (user.pronouns || '');
+    const pronounsEl = $('profilePronouns');
+    if (pronouns && !deleted) { pronounsEl.textContent = pronouns; pronounsEl.classList.remove('hidden'); }
+    else pronounsEl.classList.add('hidden');
+
+    const bio = mine ? (me.bio || '') : (user.bio || '');
+    const bioEl = $('profileBio');
+    if (bio && !deleted) { bioEl.textContent = bio; bioEl.style.display = ''; }
+    else bioEl.style.display = 'none';
+
+    const actionsEl = $('profileActions');
+    actionsEl.innerHTML = mine ? '<button class="btn btn-ghost-dark" id="profileEditBtn">Edit profile</button>' : '';
+    if ($('profileEditBtn')) $('profileEditBtn').onclick = () => { closeProfilePopup(); openSettings('profile'); };
+  }
+
+  async function openProfilePopup(userId) {
+    const id = Number(userId);
+    if (!id) return;
+    profilePopupUserId = id;
+    profileOverlay.classList.add('show');
+    profileOverlay.setAttribute('aria-hidden', 'false');
+    $('profileBanner').style.backgroundImage = '';
+    $('profileAvatar').innerHTML = '<span>...</span>';
+    $('profileName').textContent = 'Loading...';
+    $('profileUsername').textContent = '';
+    $('profileStatus').textContent = '';
+    $('profilePronouns').classList.add('hidden');
+    $('profileBio').style.display = 'none';
+    $('profileActions').innerHTML = '';
+    try {
+      let user = state.profileCache.get(id);
+      if (!user) {
+        const data = await api(`/api/users/${id}/profile`);
+        user = data.user;
+        state.profileCache.set(id, user);
+      }
+      if (profilePopupUserId !== id) return;
+      renderProfilePopup(user);
+    } catch (err) {
+      if (profilePopupUserId === id) { toast(err.message, 'error'); closeProfilePopup(); }
+    }
+  }
+
+  $('profileClose').addEventListener('click', closeProfilePopup);
+  profileOverlay.addEventListener('click', (e) => { if (e.target === profileOverlay) closeProfilePopup(); });
+
+  chatTitle.closest('.chat-header-info').addEventListener('click', () => {
+    if (state.activeChat?.type !== 'dm') return;
+    const listChat = state.chats.find(c => c.id === state.activeChatId);
+    const other = state.members.find(m => m.id !== state.me.id) || listChat?.other_user;
+    if (other?.id) openProfilePopup(other.id);
+  });
+
   // --- Settings ---
   function openSettings(tab='profile') {
     settingsOverlay.classList.add('show');
     settingsOverlay.setAttribute('aria-hidden', 'false');
     switchSettingsTab(tab);
     loadBlockedUsers();
+    loadDeleteQuestions();
   }
   function closeSettings() {
     settingsOverlay.classList.remove('show');
@@ -1068,7 +1437,7 @@
   }
 
   $('openSettingsBtn').addEventListener('click', () => openSettings('profile'));
-  $('openProfileQuick').addEventListener('click', () => openSettings('profile'));
+  $('openProfileQuick').addEventListener('click', () => openProfilePopup(state.me.id));
   $('settingsClose').addEventListener('click', closeSettings);
   settingsOverlay.addEventListener('click', (e) => { if (e.target === settingsOverlay) closeSettings(); });
   document.querySelectorAll('.settings-nav-item[data-settings-tab]').forEach(btn => {
@@ -1170,6 +1539,41 @@
     } catch (e) { /* ignore */ }
   }
 
+  async function loadDeleteQuestions() {
+    const wrap = $('deleteAccountQuestions');
+    if (!wrap) return;
+    wrap.innerHTML = '<p class="muted small">Loading recovery questions...</p>';
+    try {
+      const data = await api('/api/auth/recovery-questions?username=' + encodeURIComponent(state.me.username));
+      if (!data.questions.length) {
+        wrap.innerHTML = '<p class="muted small">No recovery questions found.</p>';
+        return;
+      }
+      wrap.innerHTML = data.questions.map(q => `
+        <div class="field">
+          <label>${escapeHtml(q.question)}</label>
+          <input type="text" data-del-qid="${q.id}" placeholder="Your answer" />
+        </div>`).join('');
+    } catch (e) {
+      wrap.innerHTML = '<p class="muted small">Could not load recovery questions.</p>';
+    }
+  }
+
+  $('deleteAccountBtn').addEventListener('click', async () => {
+    const answers = Array.from(document.querySelectorAll('[data-del-qid]')).map(inp => ({
+      id: Number(inp.dataset.delQid),
+      answer: inp.value.trim()
+    }));
+    if (answers.length < 2 || answers.some(a => !a.answer)) return toast('Answer both recovery questions to delete your account.', 'warn');
+    if (!confirm('Are you sure you want to delete your account? This cannot be undone.')) return;
+    try {
+      await api('/api/users/me/delete', { method: 'POST', body: JSON.stringify({ answers }) });
+      sessionStorage.removeItem('netlearn_token');
+      sessionStorage.removeItem('netlearn_user');
+      window.location.replace('/');
+    } catch (err) { toast(err.message, 'error'); }
+  });
+
   $('logoutBtn').addEventListener('click', async () => {
     try { await api('/api/auth/logout', { method: 'POST' }); } catch {}
     sessionStorage.removeItem('netlearn_token');
@@ -1189,22 +1593,17 @@
     if (e.key === 'Escape') {
       closeModal();
       closeSettings();
+      closeProfilePopup();
       hideContextMenu();
       chatMenu.classList.remove('show');
       emojiPicker.classList.add('hidden');
     }
   });
 
-  // When chat opened, apply theme
-  const originalOpenChat = openChat;
-  // wrap by monkey patching isn't needed; we'll just call applyChatTheme in loadMessages/render flow
-  const _loadMessages = loadMessages;
-  // easier: patch loadMessages to apply theme after
-  // but we already defined it; instead just add applyChatTheme call inside openChat by redefining.
-
   // --- Init ---
   async function init() {
     await loadMe();
+    await loadDeleteQuestions();
     connectWs();
     await loadChats();
     // auto-open first chat? no, show empty state

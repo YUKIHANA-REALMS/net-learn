@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=8" />
+  <link rel="stylesheet" href="/css/app.css?v=14" />
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
@@ -63,6 +63,7 @@
 
     <!-- Main chat area -->
     <main class="main">
+      <div class="chat-background" id="chatBackground"></div>
       <header class="chat-header">
         <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open menu">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
@@ -110,13 +111,30 @@
           </div>
           <button class="icon-btn" id="cancelReplyBtn" aria-label="Cancel reply">✕</button>
         </div>
+        <div class="attach-menu hidden" id="attachMenu">
+          <button type="button" class="attach-menu-item" data-attach="image_video">🖼️ Photo / Video</button>
+          <button type="button" class="attach-menu-item" data-attach="file">📎 File</button>
+          <button type="button" class="attach-menu-item" data-attach="audio">🎵 Audio file</button>
+          <button type="button" class="attach-menu-item" data-attach="voice">🎤 Voice note</button>
+          <button type="button" class="attach-menu-item" data-attach="location">📍 Location</button>
+        </div>
+        <div class="voice-recording hidden" id="voiceRecordingBar">
+          <span class="voice-recording-dot"></span>
+          <span id="voiceRecordingText">Recording voice note...</span>
+          <button type="button" class="btn btn-small btn-ghost-dark" id="cancelVoiceBtn">Cancel</button>
+          <button type="button" class="btn btn-small btn-white" id="stopVoiceBtn">Send</button>
+        </div>
         <form class="composer-form" id="composerForm">
+          <button type="button" class="icon-btn attach-btn" id="attachBtn" title="Attach">+</button>
           <button type="button" class="icon-btn attach-btn" id="emojiBtn" title="Emoji">😊</button>
-          <input type="text" id="messageInput" placeholder="Message..." autocomplete="off" maxlength="4000" />
+          <input type="text" id="messageInput" placeholder="Message..." autocomplete="off" maxlength="4000" enterkeyhint="send" />
           <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
           </button>
         </form>
+        <input type="file" id="fileInputImageVideo" accept="image/*,video/*" class="hidden" />
+        <input type="file" id="fileInputAny" class="hidden" />
+        <input type="file" id="fileInputAudio" accept="audio/*" class="hidden" />
         <div class="emoji-picker hidden" id="emojiPicker"></div>
       </div>
     </main>
@@ -216,6 +234,16 @@
             <div class="settings-actions">
               <button class="btn btn-white" id="changePasswordBtn">Update password</button>
             </div>
+
+            <div class="divider"></div>
+            <div class="panel-block danger-panel">
+              <h5 style="margin:0 0 8px;color:#ff6b70;">Delete account</h5>
+              <p class="muted small" style="margin-top:0;">This will delete your account. You must answer both recovery questions correctly. Friends will see “Unknown user”.</p>
+              <div id="deleteAccountQuestions" class="recovery-questions-settings"></div>
+              <div class="settings-actions">
+                <button class="btn btn-danger" id="deleteAccountBtn">Delete account</button>
+              </div>
+            </div>
           </div>
 
           <div class="settings-pane hidden" id="settings-privacy">
@@ -268,8 +296,27 @@
     </div>
   </div>
 
+  <!-- Profile display pop-up -->
+  <div class="profile-overlay" id="profileOverlay" aria-hidden="true">
+    <div class="profile-card" role="dialog" aria-modal="true" aria-label="Profile">
+      <button class="icon-btn profile-card-close" id="profileClose" aria-label="Close">✕</button>
+      <div class="profile-card-banner" id="profileBanner"></div>
+      <div class="profile-card-body">
+        <div class="avatar xlarge" id="profileAvatar"><span>U</span></div>
+        <div class="profile-card-head">
+          <strong id="profileName">User</strong>
+          <span id="profileUsername">@username</span>
+        </div>
+        <div class="profile-card-status" id="profileStatus"></div>
+        <div class="profile-card-pronouns hidden" id="profilePronouns"></div>
+        <div class="profile-card-bio" id="profileBio"></div>
+        <div class="profile-card-actions" id="profileActions"></div>
+      </div>
+    </div>
+  </div>
+
   <div class="toast-wrap" id="toastWrap"></div>
 
-  <script src="/js/app.js?v=8"></script>
+  <script src="/js/app.js?v=14"></script>
 </body>
 </html>

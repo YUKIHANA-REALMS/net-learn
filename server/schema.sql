@@ -9,6 +9,8 @@ CREATE TABLE IF NOT EXISTS users (
   banner_url TEXT DEFAULT '',
   theme_pref VARCHAR(20) DEFAULT 'dark',
   status_text VARCHAR(100) DEFAULT 'Learning & building',
+  last_seen TIMESTAMPTZ DEFAULT NOW(),
+  is_deleted BOOLEAN DEFAULT FALSE,
   created_at TIMESTAMPTZ DEFAULT NOW()
 );
 
@@ -52,6 +54,11 @@ CREATE TABLE IF NOT EXISTS messages (
   chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   content TEXT NOT NULL DEFAULT '',
+  kind VARCHAR(20) NOT NULL DEFAULT 'text',
+  attachment_url TEXT DEFAULT '',
+  attachment_name TEXT DEFAULT '',
+  attachment_mime TEXT DEFAULT '',
+  attachment_size INTEGER DEFAULT 0,
   reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL,
   created_at TIMESTAMPTZ DEFAULT NOW(),
   edited_at TIMESTAMPTZ DEFAULT NULL,
@@ -95,3 +102,13 @@ CREATE TABLE IF NOT EXISTS read_state (
 CREATE INDEX IF NOT EXISTS idx_messages_chat_created ON messages(chat_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+
+
+-- migrations for existing installs
+ALTER TABLE users ADD COLUMN IF NOT EXISTS last_seen TIMESTAMPTZ DEFAULT NOW();
+ALTER TABLE users ADD COLUMN IF NOT EXISTS is_deleted BOOLEAN DEFAULT FALSE;
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'text';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_url TEXT DEFAULT '';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_name TEXT DEFAULT '';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_mime TEXT DEFAULT '';
+ALTER TABLE messages ADD COLUMN IF NOT EXISTS attachment_size INTEGER DEFAULT 0;

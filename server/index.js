@@ -30,18 +30,30 @@ app.use(express.urlencoded({ extended: true }));
 app.use('/uploads', express.static(UPLOADS, { maxAge: '1d' }));
 app.use(express.static(PUBLIC, { extensions: ['html'] }));
 
-const upload = multer({
-  storage: multer.diskStorage({
-    destination: (_, __, cb) => cb(null, UPLOADS),
-    filename: (_, file, cb) => {
-      const ext = (path.extname(file.originalname || '').toLowerCase() || '.png').slice(0, 10);
-      cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
-    }
-  }),
-  limits: { fileSize: 5 * 1024 * 1024 },
+const storage = multer.diskStorage({
+  destination: (_, __, cb) => cb(null, UPLOADS),
+  filename: (_, file, cb) => {
+    const ext = (path.extname(file.originalname || '').toLowerCase() || '').slice(0, 12);
+    cb(null, `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`);
+  }
+});
+
+function imageFileFilter(_, file, cb) {
+  if (/^image\/(png|jpe?g|gif|webp)$/i.test(file.mimetype)) return cb(null, true);
+  cb(new Error('Only image files are allowed'));
+}
+
+const upload = multer({ storage, limits: { fileSize: 8 * 1024 * 1024 }, fileFilter: imageFileFilter });
+
+const attachmentUpload = multer({
+  storage,
+  limits: { fileSize: 25 * 1024 * 1024 },
   fileFilter: (_, file, cb) => {
-    if (/^image\/(png|jpe?g|gif|webp)$/i.test(file.mimetype)) return cb(null, true);
-    cb(new Error('Only image files are allowed'));
+    const mime = String(file.mimetype || '').toLowerCase();
+    // allow common media + common docs/archives/text; block nothing dangerous by default except empty unknown? allow most.
+    const blocked = ['application/x-msdownload', 'application/x-sh', 'application/x-executable'];
+    if (blocked.includes(mime)) return cb(new Error('Unsupported file type'));
+    return cb(null, true);
   }
 });
 
@@ -50,10 +62,19 @@ function makeToken() { return crypto.randomBytes(32).toString('hex'); }
 function nowPlusDays(days) { return new Date(Date.now() + days * 86400000); }
 function safeUser(u) {
   if (!u) return null;
+  const deleted = !!u.is_deleted;
   return {
-    id: u.id, username: u.username, nickname: u.nickname, pronouns: u.pronouns || '',
-    bio: u.bio || '', pfp_url: u.pfp_url || '', banner_url: u.banner_url || '',
-    theme_pref: u.theme_pref || 'dark', status_text: u.status_text || ''
+    id: u.id,
+    username: deleted ? 'deleted_user' : u.username,
+    nickname: deleted ? 'Unknown user' : u.nickname,
+    pronouns: deleted ? '' : (u.pronouns || ''),
+    bio: deleted ? '' : (u.bio || ''),
+    pfp_url: deleted ? '' : (u.pfp_url || ''),
+    banner_url: deleted ? '' : (u.banner_url || ''),
+    theme_pref: u.theme_pref || 'dark',
+    status_text: deleted ? '' : (u.status_text || ''),
+    last_seen: u.last_seen || null,
+    is_deleted: deleted
   };
 }
 function sanitizeText(s, max=2000) {
@@ -66,7 +87,9 @@ async function getSession(token) {
     `SELECT s.id as token, s.expires_at, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.expires_at > NOW()`,
     [token]
   );
-  return r.rows[0] || null;
+  const row = r.rows[0] || null;
+  if (!row || row.is_deleted) return null;
+  return row;
 }
 
 async function auth(req, res, next) {
@@ -132,6 +155,7 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
   if (!user) return res.status(401).json({ error: 'Invalid username or password.' });
   const ok = await bcrypt.compare(password, user.password_hash);
   if (!ok) return res.status(401).json({ error: 'Invalid username or password.' });
+  if (user.is_deleted) return res.status(403).json({ error: 'This account has been deleted.' });
   const token = makeToken();
   await query(`INSERT INTO sessions (id, user_id, expires_at) VALUES ($1,$2,$3)`, [token, user.id, nowPlusDays(7)]);
   res.json({ token, user: safeUser(user) });
@@ -161,7 +185,7 @@ app.post('/api/auth/recover-login', asyncHandler(async (req, res) => {
   if (newPassword.length < 6) return res.status(400).json({ error: 'New password must be at least 6 characters.' });
   const u = await query(`SELECT * FROM users WHERE username=$1`, [username]);
   const user = u.rows[0];
-  if (!user) return res.status(400).json({ error: 'Recovery failed. Check your details.' });
+  if (!user || user.is_deleted) return res.status(400).json({ error: 'Recovery failed. Check your details.' });
   const q = await query(`SELECT id, answer_hash FROM recovery_answers WHERE user_id=$1 ORDER BY id`, [user.id]);
   if (q.rowCount < 2) return res.status(400).json({ error: 'Recovery not available.' });
   // require all provided answers to match corresponding questions
@@ -226,12 +250,83 @@ app.put('/api/users/me/password', auth, asyncHandler(async (req, res) => {
   res.json({ ok: true });
 }));
 
+function removeUploadFile(url) {
+  if (!url || !String(url).startsWith('/uploads/')) return;
+  const name = path.basename(String(url));
+  if (!name || name.includes('..')) return;
+  const file = path.join(UPLOADS, name);
+  try { fs.unlinkSync(file); } catch {}
+}
+
+app.post('/api/users/me/delete', auth, asyncHandler(async (req, res) => {
+  const answers = Array.isArray(req.body.answers) ? req.body.answers : [];
+  const q = await query(`SELECT id, answer_hash FROM recovery_answers WHERE user_id=$1 ORDER BY id`, [req.user.id]);
+  if (q.rowCount < 2) return res.status(400).json({ error: 'Recovery questions are not set for this account.' });
+  const given = new Map();
+  for (const ans of answers) {
+    if (!ans) continue;
+    const value = sanitizeText(ans.answer, 120).toLowerCase();
+    if (value) given.set(Number(ans.id), value);
+  }
+  // Every recovery question must be answered correctly.
+  for (const row of q.rows) {
+    const value = given.get(Number(row.id));
+    if (!value || !(await bcrypt.compare(value, row.answer_hash))) {
+      return res.status(400).json({ error: 'Recovery answers did not match. Account was not deleted.' });
+    }
+  }
+
+  removeUploadFile(req.user.pfp_url);
+  removeUploadFile(req.user.banner_url);
+  await query(`UPDATE users SET is_deleted=true, nickname='Unknown user', username=$1, pronouns='', bio='', pfp_url='', banner_url='', status_text='', password_hash='deleted', last_seen=NOW() WHERE id=$2`, [`deleted_${req.user.id}`, req.user.id]);
+  await query(`DELETE FROM sessions WHERE user_id=$1`, [req.user.id]);
+  await query(`DELETE FROM recovery_answers WHERE user_id=$1`, [req.user.id]);
+  emitToUsers([req.user.id], { type: 'force_logout' });
+  broadcastPresence(req.user.id, false, new Date().toISOString());
+  res.json({ ok: true });
+}));
+
 // --- user search / blocks / reports ---
+function publicProfile(u) {
+  const deleted = !!u.is_deleted;
+  return {
+    id: u.id,
+    username: deleted ? 'deleted_user' : u.username,
+    nickname: deleted ? 'Unknown user' : u.nickname,
+    pronouns: deleted ? '' : (u.pronouns || ''),
+    bio: deleted ? '' : (u.bio || ''),
+    status_text: deleted ? '' : (u.status_text || ''),
+    pfp_url: deleted ? '' : (u.pfp_url || ''),
+    banner_url: deleted ? '' : (u.banner_url || ''),
+    last_seen: u.last_seen || null,
+    is_deleted: deleted
+  };
+}
+
+app.get('/api/users/:id/profile', auth, asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: 'Invalid user.' });
+  if (id !== req.user.id) {
+    const shared = await query(`
+      SELECT 1 FROM chat_members a
+      JOIN chat_members b ON b.chat_id = a.chat_id
+      WHERE a.user_id=$1 AND b.user_id=$2 LIMIT 1`, [req.user.id, id]);
+    if (!shared.rowCount) return res.status(404).json({ error: 'User not found.' });
+  }
+  const r = await query(`
+    SELECT id, username, nickname, pronouns, bio, status_text, pfp_url, banner_url, last_seen, is_deleted
+    FROM users WHERE id=$1`, [id]);
+  if (!r.rowCount) return res.status(404).json({ error: 'User not found.' });
+  res.json({ user: publicProfile(r.rows[0]) });
+}));
+
 app.get('/api/users/search', auth, asyncHandler(async (req, res) => {
   const q = sanitizeText(req.query.q, 32).toLowerCase();
   if (!q) return res.json({ users: [] });
   const r = await query(
-    `SELECT id, username, nickname, pfp_url, status_text FROM users WHERE (username ILIKE $1 OR nickname ILIKE $1) AND id <> $2 ORDER BY username LIMIT 20`,
+    `SELECT id, username, nickname, pfp_url, status_text, last_seen FROM users
+     WHERE (username ILIKE $1 OR nickname ILIKE $1) AND id <> $2 AND is_deleted = FALSE
+     ORDER BY username LIMIT 20`,
     [`%${q}%`, req.user.id]
   );
   res.json({ users: r.rows });
@@ -251,7 +346,7 @@ app.post('/api/users/:id/unblock', auth, asyncHandler(async (req, res) => {
 }));
 
 app.get('/api/blocks', auth, asyncHandler(async (req, res) => {
-  const r = await query(`SELECT u.id, u.username, u.nickname, u.pfp_url FROM blocks b JOIN users u ON u.id=b.blocked_id WHERE b.blocker_id=$1 ORDER BY u.username`, [req.user.id]);
+  const r = await query(`SELECT u.id, u.username, u.nickname, u.pfp_url FROM blocks b JOIN users u ON u.id=b.blocked_id WHERE b.blocker_id=$1 AND u.is_deleted = FALSE ORDER BY u.username`, [req.user.id]);
   res.json({ users: r.rows });
 }));
 
@@ -272,13 +367,29 @@ async function listChatsForUser(userId) {
     SELECT c.id, c.type, c.name, c.created_at,
       cm.cleared_at, cm.pin_hash IS NOT NULL AS locked, cm.chat_theme, cm.chat_wallpaper, cm.nickname_override,
       (
-        SELECT json_build_object('id', u.id, 'username', u.username, 'nickname', u.nickname, 'pfp_url', u.pfp_url, 'status_text', u.status_text)
+        SELECT json_build_object(
+          'id', u.id,
+          'username', CASE WHEN u.is_deleted THEN 'deleted_user' ELSE u.username END,
+          'nickname', CASE WHEN u.is_deleted THEN 'Unknown user' ELSE u.nickname END,
+          'pfp_url', CASE WHEN u.is_deleted THEN '' ELSE u.pfp_url END,
+          'status_text', CASE WHEN u.is_deleted THEN '' ELSE u.status_text END,
+          'last_seen', u.last_seen,
+          'is_deleted', u.is_deleted
+        )
         FROM chat_members cm2 JOIN users u ON u.id=cm2.user_id
         WHERE cm2.chat_id=c.id AND cm2.user_id <> $1
         LIMIT 1
       ) AS other_user,
       (
-        SELECT json_build_object('id', m.id, 'content', m.content, 'created_at', m.created_at, 'user_id', m.user_id, 'deleted', m.deleted)
+        SELECT json_build_object(
+          'id', m.id,
+          'content', m.content,
+          'kind', m.kind,
+          'attachment_name', m.attachment_name,
+          'created_at', m.created_at,
+          'user_id', m.user_id,
+          'deleted', m.deleted
+        )
         FROM messages m WHERE m.chat_id=c.id
         ORDER BY m.created_at DESC LIMIT 1
       ) AS last_message,
@@ -304,7 +415,7 @@ app.get('/api/chats', auth, asyncHandler(async (req, res) => {
 app.post('/api/chats/dm', auth, asyncHandler(async (req, res) => {
   const targetId = Number(req.body.user_id);
   if (!targetId || targetId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
-  const target = await query(`SELECT id FROM users WHERE id=$1`, [targetId]);
+  const target = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [targetId]);
   if (!target.rowCount) return res.status(404).json({ error: 'User not found.' });
   if (await isBlockedEither(req.user.id, targetId)) return res.status(403).json({ error: 'Cannot start chat with this user.' });
 
@@ -334,7 +445,7 @@ app.post('/api/chats/group', auth, asyncHandler(async (req, res) => {
   await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'owner')`, [chatId, req.user.id]);
   await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [chatId, req.user.id]);
   for (const id of memberIds) {
-    const exists = await query(`SELECT id FROM users WHERE id=$1`, [id]);
+    const exists = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [id]);
     if (exists.rowCount) {
       await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member') ON CONFLICT DO NOTHING`, [chatId, id]);
       await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [chatId, id]);
@@ -352,7 +463,13 @@ app.get('/api/chats/:id', auth, asyncHandler(async (req, res) => {
   const c = await query(`SELECT * FROM chats WHERE id=$1`, [chatId]);
   const chat = c.rows[0];
   const members = await query(`
-    SELECT u.id, u.username, u.nickname, u.pfp_url, u.status_text, cm.role, cm.nickname_override
+    SELECT u.id,
+           CASE WHEN u.is_deleted THEN 'deleted_user' ELSE u.username END AS username,
+           CASE WHEN u.is_deleted THEN 'Unknown user' ELSE u.nickname END AS nickname,
+           CASE WHEN u.is_deleted THEN '' ELSE u.pfp_url END AS pfp_url,
+           CASE WHEN u.is_deleted THEN '' ELSE u.status_text END AS status_text,
+           u.last_seen, u.is_deleted,
+           cm.role, cm.nickname_override
     FROM chat_members cm JOIN users u ON u.id=cm.user_id WHERE cm.chat_id=$1 ORDER BY u.nickname
   `, [chatId]);
   res.json({
@@ -381,9 +498,10 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   const before = req.query.before ? Number(req.query.before) : null;
   const params = [chatId, m.cleared_at, limit];
   let sql = `
-    SELECT msg.id, msg.chat_id, msg.user_id, msg.content, msg.reply_to, msg.created_at, msg.edited_at, msg.deleted, msg.pinned,
-           u.username, u.nickname, u.pfp_url,
-           rm.content AS reply_content, ru.nickname AS reply_nickname
+    SELECT msg.id, msg.chat_id, msg.user_id, msg.content, msg.kind, msg.attachment_url, msg.attachment_name, msg.attachment_mime, msg.attachment_size,
+           msg.reply_to, msg.created_at, msg.edited_at, msg.deleted, msg.pinned,
+           u.username, u.nickname, u.pfp_url, u.is_deleted,
+           rm.content AS reply_content, rm.kind AS reply_kind, rm.attachment_name AS reply_attachment_name, ru.nickname AS reply_nickname
     FROM messages msg
     JOIN users u ON u.id=msg.user_id
     LEFT JOIN messages rm ON rm.id=msg.reply_to
@@ -394,12 +512,11 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   sql += ` ORDER BY msg.id DESC LIMIT $3`;
   const r = await query(sql, params);
   const msgs = r.rows.reverse();
-  // attach reactions
   const ids = msgs.map(x => x.id);
   let reactions = [];
   if (ids.length) {
     const rr = await query(`SELECT message_id, emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine
-                            FROM reactions WHERE message_id = ANY($1::int[]) GROUP BY message_id, emoji`, [ids, req.user.id]);
+                            FROM reactions WHERE message_id = ANY($1::int[]) GROUP BY message_id, emoji ORDER BY emoji ASC`, [ids, req.user.id]);
     reactions = rr.rows;
   }
   const byMsg = {};
@@ -407,9 +524,31 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
     byMsg[rx.message_id] = byMsg[rx.message_id] || [];
     byMsg[rx.message_id].push({ emoji: rx.emoji, count: rx.count, mine: rx.mine });
   }
-  for (const msg of msgs) msg.reactions = byMsg[msg.id] || [];
+  // seen map: for messages sent by me, how many other members have read >= msg.id
+  const seenRows = await query(`
+    SELECT m.id as message_id, COUNT(rs.user_id)::int as seen_count
+    FROM messages m
+    JOIN read_state rs ON rs.chat_id = m.chat_id AND rs.user_id <> m.user_id AND rs.last_read_message_id >= m.id
+    JOIN users u ON u.id = rs.user_id AND u.is_deleted = FALSE
+    WHERE m.chat_id=$1 AND m.user_id=$2
+    GROUP BY m.id
+  `, [chatId, req.user.id]);
+  const seenMap = {};
+  for (const row of seenRows.rows) seenMap[row.message_id] = row.seen_count;
+  for (const msg of msgs) {
+    msg.reactions = byMsg[msg.id] || [];
+    msg.seen_count = seenMap[msg.id] || 0;
+    if (msg.is_deleted) { msg.nickname = 'Unknown user'; msg.username = 'deleted_user'; msg.pfp_url = ''; }
+  }
+  const prevRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, req.user.id]);
+  const oldMax = Number(prevRead.rows[0]?.last_read_message_id || 0);
   await query(`INSERT INTO read_state (chat_id, user_id, last_read_message_id) VALUES ($1,$2, COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=$1),0))
-               ON CONFLICT (chat_id,user_id) DO UPDATE SET last_read_message_id=EXCLUDED.last_read_message_id`, [chatId, req.user.id]);
+               ON CONFLICT (chat_id,user_id) DO UPDATE SET last_read_message_id=GREATEST(read_state.last_read_message_id, EXCLUDED.last_read_message_id)`, [chatId, req.user.id]);
+  const curRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, req.user.id]);
+  if (Number(curRead.rows[0]?.last_read_message_id || 0) > oldMax) {
+    const members = (await getChatMemberIds(chatId)).filter(id => id !== req.user.id);
+    emitToUsers(members, { type: 'messages_seen', chat_id: chatId, user_id: req.user.id });
+  }
   res.json({ messages: msgs, locked: false });
 }));
 
@@ -423,16 +562,18 @@ async function canAccessMessage(userId, messageId) {
   return r.rows[0] || null;
 }
 
-app.post('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
+app.post('/api/chats/:id/messages', auth, attachmentUpload.single('file'), asyncHandler(async (req, res) => {
   const chatId = Number(req.params.id);
   const m = await getMembership(chatId, req.user.id);
   if (!m) return res.status(404).json({ error: 'Chat not found.' });
-  const content = sanitizeText(req.body.content, 4000);
-  const replyTo = req.body.reply_to ? Number(req.body.reply_to) : null;
-  if (!content) return res.status(400).json({ error: 'Message cannot be empty.' });
-  // block check for DM
+  const body = req.body || {};
+  const content = sanitizeText(body.content, 4000);
+  const replyTo = body.reply_to ? Number(body.reply_to) : null;
+  const kindInput = sanitizeText(body.kind || '', 20).toLowerCase();
+  const locationLat = body.lat !== undefined && body.lat !== '' ? Number(body.lat) : null;
+  const locationLng = body.lng !== undefined && body.lng !== '' ? Number(body.lng) : null;
   const chat = (await query(`SELECT * FROM chats WHERE id=$1`, [chatId])).rows[0];
-  if (chat.type === 'dm') {
+  if (chat && chat.type === 'dm') {
     const other = (await query(`SELECT user_id FROM chat_members WHERE chat_id=$1 AND user_id<>$2 LIMIT 1`, [chatId, req.user.id])).rows[0];
     if (other && await isBlockedEither(req.user.id, other.user_id)) return res.status(403).json({ error: 'Messaging is unavailable in this chat.' });
   }
@@ -440,18 +581,45 @@ app.post('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
     const rr = await query(`SELECT id FROM messages WHERE id=$1 AND chat_id=$2`, [replyTo, chatId]);
     if (!rr.rowCount) return res.status(400).json({ error: 'Reply target not found.' });
   }
-  const r = await query(`INSERT INTO messages (chat_id, user_id, content, reply_to) VALUES ($1,$2,$3,$4) RETURNING *`, [chatId, req.user.id, content, replyTo]);
-  const msg = r.rows[0];
-  const full = await query(`
-    SELECT msg.id, msg.chat_id, msg.user_id, msg.content, msg.reply_to, msg.created_at, msg.edited_at, msg.deleted, msg.pinned,
-           u.username, u.nickname, u.pfp_url, rm.content AS reply_content, ru.nickname AS reply_nickname
-    FROM messages msg JOIN users u ON u.id=msg.user_id
-    LEFT JOIN messages rm ON rm.id=msg.reply_to LEFT JOIN users ru ON ru.id=rm.user_id
-    WHERE msg.id=$1`, [msg.id]);
-  const payload = { ...full.rows[0], reactions: [] };
+
+  let kind = 'text';
+  let attachment_url = '';
+  let attachment_name = '';
+  let attachment_mime = '';
+  let attachment_size = 0;
+  let finalContent = content;
+
+  if (req.file) {
+    attachment_url = `/uploads/${req.file.filename}`;
+    attachment_name = sanitizeText(req.file.originalname || req.file.filename, 180);
+    attachment_mime = req.file.mimetype || '';
+    attachment_size = Number(req.file.size || 0);
+    if (attachment_mime.startsWith('image/')) kind = 'image';
+    else if (attachment_mime.startsWith('video/')) kind = 'video';
+    else if (attachment_mime.startsWith('audio/')) kind = (kindInput === 'voice') ? 'voice' : 'audio';
+    else kind = 'file';
+  } else if (kindInput === 'location') {
+    if (!Number.isFinite(locationLat) || !Number.isFinite(locationLng)) return res.status(400).json({ error: 'Invalid location.' });
+    kind = 'location';
+    finalContent = JSON.stringify({ lat: locationLat, lng: locationLng, label: content || 'Shared location' });
+  } else {
+    if (!content) return res.status(400).json({ error: 'Message cannot be empty.' });
+    kind = 'text';
+  }
+
+  const r = await query(
+    `INSERT INTO messages (chat_id, user_id, content, kind, attachment_url, attachment_name, attachment_mime, attachment_size, reply_to)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+    [chatId, req.user.id, finalContent, kind, attachment_url, attachment_name, attachment_mime, attachment_size, replyTo]
+  );
+  const msgId = r.rows[0].id;
   const members = await getChatMemberIds(chatId);
-  emitToUsers(members, { type: 'message_new', chat_id: chatId, message: payload });
-  res.json({ message: payload });
+  for (const uid of members) {
+    const payload = await getMessagePayload(msgId, uid);
+    emitToUsers([uid], { type: 'message_new', chat_id: chatId, message: payload });
+  }
+  const mine = await getMessagePayload(msgId, req.user.id);
+  res.json({ message: mine });
 }));
 
 app.put('/api/messages/:id', auth, asyncHandler(async (req, res) => {
@@ -462,10 +630,11 @@ app.put('/api/messages/:id', auth, asyncHandler(async (req, res) => {
   const msg = r.rows[0];
   if (!msg || msg.user_id !== req.user.id) return res.status(404).json({ error: 'Message not found.' });
   if (msg.deleted) return res.status(400).json({ error: 'Cannot edit deleted message.' });
-  const up = await query(`UPDATE messages SET content=$1, edited_at=NOW() WHERE id=$2 RETURNING *`, [content, id]);
-  const members = await getChatMemberIds(msg.chat_id);
-  emitToUsers(members, { type: 'message_updated', chat_id: msg.chat_id, message: { ...up.rows[0], user_id: msg.user_id } });
-  res.json({ message: up.rows[0] });
+  if (msg.kind !== 'text') return res.status(400).json({ error: 'Only text messages can be edited.' });
+  await query(`UPDATE messages SET content=$1, edited_at=NOW() WHERE id=$2`, [content, id]);
+  await emitMessageUpdate(id);
+  const payload = await getMessagePayload(id, req.user.id);
+  res.json({ message: payload });
 }));
 
 app.delete('/api/messages/:id', auth, asyncHandler(async (req, res) => {
@@ -473,9 +642,8 @@ app.delete('/api/messages/:id', auth, asyncHandler(async (req, res) => {
   const r = await query(`SELECT * FROM messages WHERE id=$1`, [id]);
   const msg = r.rows[0];
   if (!msg || msg.user_id !== req.user.id) return res.status(404).json({ error: 'Message not found.' });
-  const up = await query(`UPDATE messages SET deleted=true, content='', edited_at=NOW() WHERE id=$1 RETURNING *`, [id]);
-  const members = await getChatMemberIds(msg.chat_id);
-  emitToUsers(members, { type: 'message_updated', chat_id: msg.chat_id, message: { ...up.rows[0], user_id: msg.user_id } });
+  await query(`UPDATE messages SET deleted=true, content='', attachment_url='', attachment_name='', attachment_mime='', attachment_size=0, edited_at=NOW() WHERE id=$1`, [id]);
+  await emitMessageUpdate(id);
   res.json({ ok: true });
 }));
 
@@ -484,8 +652,7 @@ app.post('/api/messages/:id/pin', auth, asyncHandler(async (req, res) => {
   const msg = await canAccessMessage(req.user.id, id);
   if (!msg) return res.status(404).json({ error: 'Message not found.' });
   const up = await query(`UPDATE messages SET pinned = NOT pinned WHERE id=$1 RETURNING *`, [id]);
-  const members = await getChatMemberIds(msg.chat_id);
-  emitToUsers(members, { type: 'message_updated', chat_id: msg.chat_id, message: up.rows[0] });
+  await emitMessageUpdate(id);
   res.json({ ok: true, pinned: up.rows[0].pinned });
 }));
 
@@ -501,10 +668,13 @@ app.post('/api/messages/:id/reactions', auth, asyncHandler(async (req, res) => {
   } else {
     await query(`INSERT INTO reactions (message_id, user_id, emoji) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [id, req.user.id, emoji]);
   }
-  const rr = await query(`SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji`, [id, req.user.id]);
   const members = await getChatMemberIds(msg.chat_id);
-  emitToUsers(members, { type: 'reaction_updated', chat_id: msg.chat_id, message_id: id, reactions: rr.rows });
-  res.json({ reactions: rr.rows });
+  for (const uid of members) {
+    const rr = await query(`SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY emoji ASC`, [id, uid]);
+    emitToUsers([uid], { type: 'reaction_updated', chat_id: msg.chat_id, message_id: id, reactions: rr.rows });
+  }
+  const rrMine = await query(`SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY emoji ASC`, [id, req.user.id]);
+  res.json({ reactions: rrMine.rows });
 }));
 
 // --- chat settings / management ---
@@ -557,8 +727,8 @@ app.put('/api/chats/:id/settings', auth, asyncHandler(async (req, res) => {
   const m = await getMembership(chatId, req.user.id);
   if (!m) return res.status(404).json({ error: 'Chat not found.' });
   const theme = ['dark','light','custom'].includes(req.body.chat_theme) ? req.body.chat_theme : (m.chat_theme || 'dark');
-  const wallpaper = sanitizeText(req.body.chat_wallpaper || '', 500);
-  const nicknameOverride = sanitizeText(req.body.nickname_override || '', 50);
+  const wallpaper = req.body.chat_wallpaper !== undefined ? sanitizeText(req.body.chat_wallpaper, 500) : (m.chat_wallpaper || '');
+  const nicknameOverride = req.body.nickname_override !== undefined ? sanitizeText(req.body.nickname_override, 50) : (m.nickname_override || '');
   await query(`UPDATE chat_members SET chat_theme=$1, chat_wallpaper=$2, nickname_override=$3 WHERE chat_id=$4 AND user_id=$5`,
     [theme, wallpaper, nicknameOverride, chatId, req.user.id]);
   res.json({ ok: true });
@@ -577,6 +747,52 @@ app.post('/api/chats/:id/wallpaper', auth, upload.single('wallpaper'), asyncHand
 // --- websocket ---
 const socketsByUser = new Map(); // userId -> Set(ws)
 
+function getOnlineUserIds() {
+  return Array.from(socketsByUser.keys()).map(Number);
+}
+function broadcastPresence(userId, online, lastSeen) {
+  const payload = JSON.stringify({ type: 'presence', user_id: Number(userId), online: !!online, last_seen: lastSeen || new Date().toISOString() });
+  wss.clients.forEach(ws => { if (ws.readyState === WebSocket.OPEN) ws.send(payload); });
+}
+
+async function getMessagePayload(messageId, viewerId = null) {
+  const r = await query(`
+    SELECT msg.id, msg.chat_id, msg.user_id, msg.content, msg.kind, msg.attachment_url, msg.attachment_name, msg.attachment_mime, msg.attachment_size,
+           msg.reply_to, msg.created_at, msg.edited_at, msg.deleted, msg.pinned,
+           u.username, u.nickname, u.pfp_url, u.is_deleted,
+           rm.content AS reply_content, rm.kind AS reply_kind, rm.attachment_name AS reply_attachment_name, ru.nickname AS reply_nickname
+    FROM messages msg
+    JOIN users u ON u.id=msg.user_id
+    LEFT JOIN messages rm ON rm.id=msg.reply_to
+    LEFT JOIN users ru ON ru.id=rm.user_id
+    WHERE msg.id=$1`, [messageId]);
+  const msg = r.rows[0];
+  if (!msg) return null;
+  const rr = await query(`
+    SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine
+    FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY COUNT(*) DESC, emoji ASC
+  `, [messageId, viewerId || 0]);
+  const seen = await query(`
+    SELECT COUNT(*)::int AS cnt FROM read_state rs
+    JOIN users u ON u.id = rs.user_id AND u.is_deleted = FALSE
+    WHERE rs.chat_id=$1 AND rs.user_id <> $2 AND rs.last_read_message_id >= $3
+  `, [msg.chat_id, msg.user_id, msg.id]);
+  msg.reactions = rr.rows;
+  msg.seen_count = Number(seen.rows[0]?.cnt || 0);
+  if (msg.is_deleted) { msg.nickname = 'Unknown user'; msg.username = 'deleted_user'; msg.pfp_url = ''; }
+  return msg;
+}
+
+async function emitMessageUpdate(messageId) {
+  const base = await getMessagePayload(messageId, 0);
+  if (!base) return;
+  const members = await getChatMemberIds(base.chat_id);
+  for (const uid of members) {
+    const personalized = await getMessagePayload(messageId, uid);
+    emitToUsers([uid], { type: 'message_updated', chat_id: base.chat_id, message: personalized });
+  }
+}
+
 function wsSend(ws, data) {
   if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
 }
@@ -593,7 +809,9 @@ wss.on('connection', (ws, req, user) => {
   ws.isAlive = true;
   if (!socketsByUser.has(user.id)) socketsByUser.set(user.id, new Set());
   socketsByUser.get(user.id).add(ws);
-  wsSend(ws, { type: 'hello', user: safeUser(user) });
+  wsSend(ws, { type: 'hello', user: safeUser(user), online_user_ids: getOnlineUserIds() });
+  broadcastPresence(user.id, true, new Date().toISOString());
+  query(`UPDATE users SET last_seen=NOW() WHERE id=$1`, [user.id]).catch(() => {});
 
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('message', async (raw) => {
@@ -607,10 +825,31 @@ wss.on('connection', (ws, req, user) => {
       const members = await getChatMemberIds(chatId);
       emitToUsers(members.filter(id => id !== user.id), { type: 'typing', chat_id: chatId, user: { id: user.id, nickname: user.nickname } });
     }
+    if (msg.type === 'mark_read') {
+      const chatId = Number(msg.chat_id);
+      const m = await getMembership(chatId, user.id);
+      if (!m) return;
+      const prevRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, user.id]);
+      const oldMax = Number(prevRead.rows[0]?.last_read_message_id || 0);
+      await query(`INSERT INTO read_state (chat_id, user_id, last_read_message_id)
+                   VALUES ($1,$2, COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=$1),0))
+                   ON CONFLICT (chat_id,user_id) DO UPDATE SET last_read_message_id=GREATEST(read_state.last_read_message_id, EXCLUDED.last_read_message_id)`, [chatId, user.id]);
+      const curRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, user.id]);
+      if (Number(curRead.rows[0]?.last_read_message_id || 0) > oldMax) {
+        const members = await getChatMemberIds(chatId);
+        emitToUsers(members.filter(id => id !== user.id), { type: 'messages_seen', chat_id: chatId, user_id: user.id });
+      }
+    }
   });
-  ws.on('close', () => {
+  ws.on('close', async () => {
     const set = socketsByUser.get(user.id);
     if (set) { set.delete(ws); if (set.size === 0) socketsByUser.delete(user.id); }
+    if (!socketsByUser.has(user.id)) {
+      try {
+        await query(`UPDATE users SET last_seen=NOW() WHERE id=$1`, [user.id]);
+        broadcastPresence(user.id, false, new Date().toISOString());
+      } catch {}
+    }
   });
 });
 
@@ -655,8 +894,10 @@ app.get('/', (req, res) => res.sendFile(path.join(PUBLIC, 'index.html')));
 
 app.use((err, req, res, next) => {
   console.error(err);
-  if (err.message === 'Only image files are allowed') return res.status(400).json({ error: err.message });
-  if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'File too large (max 5MB).' });
+  if (err.message === 'Only image files are allowed' || err.message === 'Unsupported file type') {
+    return res.status(400).json({ error: err.message });
+  }
+  if (err.code === 'LIMIT_FILE_SIZE') return res.status(400).json({ error: 'File too large (max 25MB for attachments, 8MB for images).' });
   res.status(500).json({ error: 'Server error.' });
 });
 
