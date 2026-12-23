@@ -3,6 +3,8 @@ set -euo pipefail
 
 # NetLearn auto installer (Ubuntu/Debian VPS)
 # Usage: sudo bash install.sh
+# Menu options: Install / Update / Delete
+# Direct: sudo bash install.sh install|update|delete
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_NAME="netlearn"
@@ -21,6 +23,8 @@ NC='\033[0m'
 log() { echo -e "${GREEN}[NetLearn]${NC} $*"; }
 warn() { echo -e "${YELLOW}[NetLearn]${NC} $*"; }
 err() { echo -e "${RED}[NetLearn]${NC} $*" >&2; }
+
+ACTION="${1:-menu}" 
 
 need_root() {
   if [[ "${EUID}" -ne 0 ]]; then
@@ -337,7 +341,7 @@ open_firewall() {
   fi
 }
 
-main() {
+do_install() {
   need_root
   log "Starting NetLearn installation..."
   log "App directory: $APP_DIR"
@@ -414,6 +418,129 @@ main() {
   else
     warn "Health check did not confirm yet. Check logs: journalctl -u ${SERVICE_NAME} -f"
   fi
+}
+
+do_update() {
+  need_root
+  log "Updating NetLearn..."
+  if [[ ! -d "$APP_DIR/.git" ]]; then
+    err "This folder is not a git repository. Update works when installed via git clone."
+    err "Tip: clone the repo and run install.sh from inside it."
+    exit 1
+  fi
+
+  if ! have_cmd git; then
+    local mgr
+    mgr=$(detect_pkg_mgr)
+    install_packages "$mgr"
+  fi
+
+  cd "$APP_DIR"
+  local branch
+  branch=$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo "main")
+
+  # preserve local env/uploads
+  log "Pulling latest code (branch: $branch)..."
+  git fetch --all --prune
+  git pull --ff-only origin "$branch" || {
+    warn "Fast-forward pull failed. Trying regular pull..."
+    git pull origin "$branch"
+  }
+
+  log "Installing/updating dependencies..."
+  install_app_deps
+
+  # keep DB port/password from env if present; restart service
+  if have_cmd systemctl; then
+    systemctl daemon-reload || true
+    systemctl restart "$SERVICE_NAME" || true
+  fi
+
+  # health check
+  local app_port
+  app_port=$(grep -E '^PORT=' "$APP_DIR/.env" 2>/dev/null | tail -n1 | cut -d= -f2- || echo "$APP_PORT_DEFAULT")
+  sleep 2
+  if have_cmd curl && curl -fsS "http://127.0.0.1:${app_port}/api/health" >/dev/null 2>&1; then
+    log "Update complete. Health check: OK (port ${app_port})"
+  else
+    warn "Update complete, but health check could not be confirmed. Check: journalctl -u ${SERVICE_NAME} -f"
+  fi
+}
+
+do_delete() {
+  need_root
+  echo ""
+  echo "This will remove the NetLearn app service and optionally the database/data."
+  read -r -p "Delete NetLearn app service/files config? [y/N]: " confirm
+  if [[ ! "$confirm" =~ ^[Yy]$ ]]; then
+    log "Delete cancelled."
+    exit 0
+  fi
+
+  if have_cmd systemctl; then
+    systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+    systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
+    rm -f "/etc/systemd/system/${SERVICE_NAME}.service"
+    systemctl daemon-reload || true
+  fi
+
+  read -r -p "Also delete PostgreSQL database '${DB_NAME}' and user '${DB_USER}'? [y/N]: " dbconfirm
+  if [[ "$dbconfirm" =~ ^[Yy]$ ]]; then
+    local db_port
+    db_port=$(grep -E '^DB_PORT=' "$APP_DIR/.env" 2>/dev/null | tail -n1 | cut -d= -f2- || echo "$DB_PORT_DEFAULT")
+    if have_cmd psql; then
+      sudo -u postgres psql -p "$db_port" -c "DROP DATABASE IF EXISTS ${DB_NAME};" >/dev/null 2>&1 || warn "Could not drop database (maybe port/config differs)."
+      sudo -u postgres psql -p "$db_port" -c "DROP ROLE IF EXISTS ${DB_USER};" >/dev/null 2>&1 || warn "Could not drop DB user."
+      log "Database/user delete attempted."
+    else
+      warn "psql not found; skipped DB deletion."
+    fi
+  fi
+
+  read -r -p "Delete project files in '$APP_DIR' (including uploads/.env)? [y/N]: " fileconfirm
+  if [[ "$fileconfirm" =~ ^[Yy]$ ]]; then
+    cd /
+    rm -rf "$APP_DIR"
+    log "Project files deleted."
+  else
+    log "Project files kept at $APP_DIR"
+  fi
+
+  log "NetLearn removal complete."
+}
+
+show_menu() {
+  echo ""
+  echo "=============================="
+  echo "   NetLearn Installer"
+  echo "=============================="
+  echo "1) Install"
+  echo "2) Update"
+  echo "3) Delete"
+  echo "4) Exit"
+  echo "=============================="
+  read -r -p "Choose an option [1-4]: " choice
+  case "$choice" in
+    1) do_install ;;
+    2) do_update ;;
+    3) do_delete ;;
+    4) exit 0 ;;
+    *) err "Invalid option."; exit 1 ;;
+  esac
+}
+
+main() {
+  case "${ACTION}" in
+    menu|"") show_menu ;;
+    install) do_install ;;
+    update) do_update ;;
+    delete|uninstall|remove) do_delete ;;
+    *)
+      err "Unknown option: ${ACTION}"
+      echo "Usage: sudo bash install.sh [install|update|delete]"
+      exit 1
+      ;;
+  esac
 }
 
 main "$@"
