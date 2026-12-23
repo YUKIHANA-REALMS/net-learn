@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>NetLearn — Learn to Code. Build Real Skills.</title>
+  <meta name="description" content="NetLearn is a modern coding learning platform with practical lessons, projects, and a focused learning experience." />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/site.css" />
+</head>
+<body class="landing">
+  <header class="site-header">
+    <div class="container nav">
+      <a class="brand" href="/">
+        <span class="brand-mark">&lt;/&gt;</span>
+        <span class="brand-name">NetLearn</span>
+      </a>
+      <button class="menu-toggle" id="menuToggle" aria-label="Open menu" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+      <nav class="nav-links" id="navLinks">
+        <a href="#courses">Courses</a>
+        <a href="#paths">Paths</a>
+        <a href="#practice">Practice</a>
+        <a href="#community">Community</a>
+        <a class="btn btn-small btn-outline-light" href="#login" id="openLoginNav">Log in</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">The practical way to learn programming</p>
+          <h1>Learn to code.<br><span class="muted">Build what matters.</span></h1>
+          <p class="hero-lead">NetLearn helps you master real-world development skills with focused lessons, hands-on projects, and a clean learning environment built for momentum.</p>
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="#courses">Explore courses</a>
+            <a class="btn btn-ghost" href="#paths">View learning paths</a>
+          </div>
+          <div class="hero-stats">
+            <div><strong>120+</strong><span>Lessons</span></div>
+            <div><strong>30+</strong><span>Projects</span></div>
+            <div><strong>24/7</strong><span>Practice</span></div>
+          </div>
+        </div>
+        <div class="hero-panel">
+          <div class="code-window">
+            <div class="code-window-bar">
+              <span class="dot"></span><span class="dot"></span><span class="dot"></span>
+              <span class="code-window-title">welcome.js</span>
+            </div>
+            <pre class="code-block"><code><span class="tok-k">const</span> <span class="tok-v">learner</span> = {
+  name: <span class="tok-s">"you"</span>,
+  goal: <span class="tok-s">"become a developer"</span>,
+  focus: [<span class="tok-s">"HTML"</span>, <span class="tok-s">"CSS"</span>, <span class="tok-s">"JavaScript"</span>]
+};
+
+<span class="tok-k">function</span> <span class="tok-f">start</span>(path) {
+  <span class="tok-k">return</span> <span class="tok-s">`Start ${path} today.`</span>;
+}
+
+console.<span class="tok-f">log</span>(<span class="tok-f">start</span>(<span class="tok-s">"Web Development"</span>));</code></pre>
+            <div class="code-output">
+              <span class="output-label">Output</span>
+              <p>Start Web Development today.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-muted" id="courses">
+      <div class="container">
+        <div class="section-head">
+          <p class="eyebrow">Courses</p>
+          <h2>Built for real progress</h2>
+          <p>Short, focused lessons that teach the skills you actually use.</p>
+        </div>
+        <div class="cards-grid">
+          <article class="card">
+            <div class="card-icon">{ }</div>
+            <h3>Web Foundations</h3>
+            <p>Learn HTML, CSS, and responsive layout by building clean, modern pages.</p>
+            <span class="card-meta">Beginner • 18 lessons</span>
+          </article>
+          <article class="card">
+            <div class="card-icon">JS</div>
+            <h3>JavaScript Essentials</h3>
+            <p>Understand the language of the web with practical examples and projects.</p>
+            <span class="card-meta">Beginner • 24 lessons</span>
+          </article>
+          <article class="card">
+            <div class="card-icon">DB</div>
+            <h3>Backend Basics</h3>
+            <p>Learn APIs, databases, and server fundamentals with hands-on practice.</p>
+            <span class="card-meta">Intermediate • 20 lessons</span>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="paths">
+      <div class="container split">
+        <div>
+          <p class="eyebrow">Learning paths</p>
+          <h2>A clear path from beginner to builder</h2>
+          <p class="section-lead">No noise. No clutter. Just a structured path that helps you learn consistently and ship projects with confidence.</p>
+          <ul class="check-list">
+            <li><span class="check">✓</span><span>Step-by-step curriculum designed for momentum</span></li>
+            <li><span class="check">✓</span><span>Practice-focused lessons with real examples</span></li>
+            <li><span class="check">✓</span><span>Clean interface that keeps you focused</span></li>
+            <li><span class="check">✓</span><span>Learn on desktop, tablet, or phone</span></li>
+          </ul>
+        </div>
+        <div class="path-panel">
+          <div class="path-item">
+            <span class="path-num">01</span>
+            <div><strong>Learn the fundamentals</strong><p>Understand the core concepts with simple explanations.</p></div>
+          </div>
+          <div class="path-item">
+            <span class="path-num">02</span>
+            <div><strong>Build projects</strong><p>Apply what you learn by making real things.</p></div>
+          </div>
+          <div class="path-item">
+            <span class="path-num">03</span>
+            <div><strong>Grow with practice</strong><p>Strengthen your skills through consistent practice.</p></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-muted" id="practice">
+      <div class="container split reverse">
+        <div class="practice-box">
+          <div class="practice-header">
+            <span>Practice challenge</span>
+            <span class="pill">Easy</span>
+          </div>
+          <h3>Build a responsive profile card</h3>
+          <p>Use HTML and CSS to create a clean profile card that adapts to any screen size.</p>
+          <div class="practice-tags">
+            <span>HTML</span><span>CSS</span><span>Responsive</span>
+          </div>
+          <div class="practice-footer">
+            <span class="practice-time">~ 15 min</span>
+            <button class="btn btn-small btn-primary" id="practiceDemoBtn">Try demo</button>
+          </div>
+        </div>
+        <div>
+          <p class="eyebrow">Practice</p>
+          <h2>Learn by doing</h2>
+          <p class="section-lead">The fastest way to grow is to build. NetLearn keeps practice simple, practical, and rewarding so you can turn knowledge into skill.</p>
+          <p class="muted-note">Tip: Consistency beats intensity. A little progress every day goes a long way.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="community">
+      <div class="container cta-banner">
+        <div>
+          <p class="eyebrow">Community</p>
+          <h2>Learn together. Stay motivated.</h2>
+          <p>Connect with other learners, share progress, and keep building in a focused space.</p>
+        </div>
+        <a class="btn btn-primary" href="#login" id="openLoginCta">Get started</a>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer" id="login">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <div class="brand">
+          <span class="brand-mark">&lt;/&gt;</span>
+          <span class="brand-name">NetLearn</span>
+        </div>
+        <p>A minimal platform for learning modern development skills.</p>
+      </div>
+      <div class="footer-col">
+        <h4>Platform</h4>
+        <a href="#courses">Courses</a>
+        <a href="#paths">Paths</a>
+        <a href="#practice">Practice</a>
+      </div>
+      <div class="footer-col">
+        <h4>Resources</h4>
+        <a href="#community">Community</a>
+        <a href="#" id="openLoginFooter">Log in</a>
+        <a href="#" id="openRegisterFooter">Create account</a>
+      </div>
+      <div class="footer-col">
+        <h4>Account</h4>
+        <p class="footer-note">Access your learning space and continue where you left off.</p>
+        <button class="btn btn-primary btn-small" id="openLoginFooterBtn">Log in / Register</button>
+      </div>
+    </div>
+    <div class="container footer-bottom">
+      <span>© 2026 NetLearn. All rights reserved.</span>
+      <span class="footer-bottom-right">Built for focused learning.</span>
+    </div>
+  </footer>
+
+  <!-- Auth Modal -->
+  <div class="modal-overlay" id="authModal" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+      <button class="modal-close" id="closeAuth" aria-label="Close">&times;</button>
+      <div class="modal-brand">
+        <span class="brand-mark">&lt;/&gt;</span>
+        <span class="brand-name">NetLearn</span>
+      </div>
+      <h2 id="authTitle">Welcome back</h2>
+      <p class="modal-sub" id="authSub">Log in to continue your learning space.</p>
+
+      <div class="auth-tabs">
+        <button class="auth-tab active" data-tab="login">Log in</button>
+        <button class="auth-tab" data-tab="register">Register</button>
+        <button class="auth-tab" data-tab="recover">Recover</button>
+      </div>
+
+      <div class="auth-message" id="authMessage"></div>
+
+      <form id="loginForm" class="auth-form">
+        <label>Username
+          <input type="text" name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="your_username" />
+        </label>
+        <label>Password
+          <input type="password" name="password" autocomplete="current-password" required minlength="6" placeholder="Your password" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Log in</button>
+        <p class="form-hint">Forgot password? <button type="button" class="link-btn" id="toRecover">Use recovery questions</button></p>
+      </form>
+
+      <form id="registerForm" class="auth-form hidden">
+        <label>Username
+          <input type="text" name="username" autocomplete="username" required minlength="3" maxlength="32" placeholder="letters, numbers, underscore" />
+        </label>
+        <label>Nickname
+          <input type="text" name="nickname" required minlength="2" maxlength="50" placeholder="How friends see you" />
+        </label>
+        <label>Password
+          <input type="password" name="password" autocomplete="new-password" required minlength="6" placeholder="At least 6 characters" />
+        </label>
+        <div class="divider-label"><span>Recovery questions (required)</span></div>
+        <label>Question 1
+          <input type="text" name="q1" required maxlength="120" placeholder="e.g. What was your first school?" />
+        </label>
+        <label>Answer 1
+          <input type="text" name="a1" required maxlength="120" placeholder="Your answer" />
+        </label>
+        <label>Question 2
+          <input type="text" name="q2" required maxlength="120" placeholder="e.g. What is your favorite book?" />
+        </label>
+        <label>Answer 2
+          <input type="text" name="a2" required maxlength="120" placeholder="Your answer" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Create account</button>
+      </form>
+
+      <form id="recoverForm" class="auth-form hidden">
+        <label>Username
+          <input type="text" name="username" id="recoverUsername" required minlength="3" maxlength="32" placeholder="your_username" />
+        </label>
+        <button type="button" class="btn btn-ghost btn-block" id="loadQuestionsBtn">Load recovery questions</button>
+        <div id="recoveryQuestionsWrap" class="recovery-questions"></div>
+        <label>New password
+          <input type="password" name="newPassword" required minlength="6" placeholder="New password" />
+        </label>
+        <button type="submit" class="btn btn-primary btn-block">Reset & log in</button>
+      </form>
+    </div>
+  </div>
+
+  <script src="/js/landing.js"></script>
+</body>
+</html>

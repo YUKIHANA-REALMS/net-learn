@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>NetLearn Space</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/css/app.css" />
+</head>
+<body class="theme-dark">
+  <div class="app" id="app">
+    <!-- Sidebar -->
+    <aside class="sidebar" id="sidebar">
+      <div class="sidebar-top">
+        <div class="workspace-brand">
+          <span class="brand-mark small">&lt;/&gt;</span>
+          <div class="workspace-brand-text">
+            <strong>NetLearn</strong>
+            <span>Workspace</span>
+          </div>
+        </div>
+        <button class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close menu">✕</button>
+      </div>
+
+      <div class="sidebar-actions">
+        <button class="btn btn-white btn-block" id="newDmBtn">+ New DM</button>
+        <button class="btn btn-ghost-dark btn-block" id="newGroupBtn">+ New Group</button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">Direct Messages</div>
+        <div class="chat-list" id="dmList"></div>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-label">Groups</div>
+        <div class="chat-list" id="groupList"></div>
+      </div>
+
+      <div class="sidebar-spacer"></div>
+
+      <!-- Profile bar -->
+      <div class="profile-bar">
+        <button class="profile-bar-main" id="openProfileQuick">
+          <div class="avatar" id="meAvatar"><span id="meAvatarFallback">U</span></div>
+          <div class="profile-bar-text">
+            <strong id="meName">User</strong>
+            <span id="meStatus">Online</span>
+          </div>
+        </button>
+        <button class="icon-btn settings-gear" id="openSettingsBtn" aria-label="Settings" title="Settings">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1 1 0 0 0 .2 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1 1 0 0 0-1.8.2 1 1 0 0 0-.2.6V21a2 2 0 0 1-4 0v-.1a1 1 0 0 0-1.8-.2 1 1 0 0 0-1.8-.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1 1 0 0 0-.2-1.8 1 1 0 0 0-.6-.2H3a2 2 0 0 1 0-4h.1a1 1 0 0 0 .2-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1 1 0 0 0 1.8-.2 1 1 0 0 0 .2-.6V3a2 2 0 0 1 4 0v.1a1 1 0 0 0 1.8.2 1 1 0 0 0 1.8.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1 1 0 0 0 .2 1.8 1 1 0 0 0 .6.2H21a2 2 0 0 1 0 4h-.1a1 1 0 0 0-.6.2z"></path>
+          </svg>
+        </button>
+      </div>
+    </aside>
+
+    <div class="sidebar-overlay" id="sidebarOverlay"></div>
+
+    <!-- Main chat area -->
+    <main class="main">
+      <header class="chat-header">
+        <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open menu">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+        </button>
+        <button class="icon-btn chat-menu-trigger" id="chatMenuBtn" aria-label="Chat options" title="Chat options">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
+        </button>
+        <div class="chat-header-info">
+          <div class="chat-header-avatar" id="chatHeaderAvatar"><span>#</span></div>
+          <div class="chat-header-text">
+            <strong id="chatTitle">Select a chat</strong>
+            <span id="chatSubtitle">Choose a DM or group to start messaging</span>
+          </div>
+        </div>
+        <div class="chat-header-actions">
+          <span class="chat-header-pill">NetLearn Space</span>
+        </div>
+      </header>
+
+      <div class="chat-menu" id="chatMenu">
+        <div class="chat-menu-title">Chat options</div>
+        <button class="menu-item" data-action="clear-chat">Clear chat</button>
+        <button class="menu-item" data-action="lock-chat">Lock chat (PIN)</button>
+        <button class="menu-item" data-action="unlock-chat">Unlock chat</button>
+        <button class="menu-item" data-action="remove-lock">Remove lock</button>
+        <button class="menu-item" data-action="chat-theme">Chat theme</button>
+        <button class="menu-item" data-action="user-manage">User management</button>
+      </div>
+
+      <div class="messages" id="messages">
+        <div class="empty-state" id="emptyState">
+          <div class="empty-icon">&lt;/&gt;</div>
+          <h2>Welcome to your NetLearn space</h2>
+          <p>Start a DM or create a group from the sidebar. Your messages are real-time and private to your chats.</p>
+        </div>
+      </div>
+
+      <div class="typing-indicator" id="typingIndicator"></div>
+
+      <div class="composer" id="composer">
+        <div class="reply-preview hidden" id="replyPreview">
+          <div class="reply-preview-text">
+            <span class="reply-preview-label">Replying to <strong id="replyPreviewName"></strong></span>
+            <span class="reply-preview-content" id="replyPreviewContent"></span>
+          </div>
+          <button class="icon-btn" id="cancelReplyBtn" aria-label="Cancel reply">✕</button>
+        </div>
+        <form class="composer-form" id="composerForm">
+          <button type="button" class="icon-btn attach-btn" id="emojiBtn" title="Emoji">😊</button>
+          <input type="text" id="messageInput" placeholder="Message..." autocomplete="off" maxlength="4000" />
+          <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
+          </button>
+        </form>
+        <div class="emoji-picker hidden" id="emojiPicker"></div>
+      </div>
+    </main>
+  </div>
+
+  <!-- Generic modal -->
+  <div class="modal-overlay" id="modalOverlay" aria-hidden="true">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3 id="modalTitle">Modal</h3>
+        <button class="icon-btn" id="modalClose" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="modalBody"></div>
+      <div class="modal-footer" id="modalFooter"></div>
+    </div>
+  </div>
+
+  <!-- Context menu for messages -->
+  <div class="context-menu hidden" id="messageContextMenu">
+    <button data-msg-action="reply">Reply</button>
+    <button data-msg-action="react">React</button>
+    <button data-msg-action="pin">Pin / Unpin</button>
+    <button data-msg-action="edit">Edit</button>
+    <button data-msg-action="delete" class="danger">Delete</button>
+  </div>
+
+  <!-- Settings modal (full) -->
+  <div class="modal-overlay" id="settingsOverlay" aria-hidden="true">
+    <div class="modal modal-settings" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h3>Settings</h3>
+        <button class="icon-btn" id="settingsClose" aria-label="Close">✕</button>
+      </div>
+      <div class="settings-layout">
+        <div class="settings-nav">
+          <button class="settings-nav-item active" data-settings-tab="profile">Profile</button>
+          <button class="settings-nav-item" data-settings-tab="account">Account</button>
+          <button class="settings-nav-item" data-settings-tab="privacy">Privacy</button>
+          <button class="settings-nav-item" data-settings-tab="appearance">Theme</button>
+          <button class="settings-nav-item" data-settings-tab="about">About</button>
+          <div class="settings-nav-spacer"></div>
+          <button class="settings-nav-item danger-text" id="logoutBtn">Log out</button>
+        </div>
+        <div class="settings-content">
+          <div class="settings-pane" id="settings-profile">
+            <h4>Profile</h4>
+            <p class="muted">Customize how others see you.</p>
+            <div class="profile-preview">
+              <div class="profile-banner" id="settingsBannerPreview"><span class="banner-hint">Banner</span></div>
+              <div class="profile-preview-row">
+                <div class="avatar large" id="settingsAvatarPreview"><span id="settingsAvatarFallback">U</span></div>
+                <div class="profile-preview-name">
+                  <strong id="settingsPreviewName">Nickname</strong>
+                  <span id="settingsPreviewUsername">@username</span>
+                </div>
+              </div>
+            </div>
+            <div class="form-grid">
+              <label>Profile picture
+                <input type="file" id="avatarInput" accept="image/png,image/jpeg,image/webp,image/gif" />
+              </label>
+              <label>Banner image
+                <input type="file" id="bannerInput" accept="image/png,image/jpeg,image/webp,image/gif" />
+              </label>
+              <label>Nickname
+                <input type="text" id="settingsNickname" maxlength="50" />
+              </label>
+              <label>Pronouns
+                <input type="text" id="settingsPronouns" maxlength="50" placeholder="e.g. he/him" />
+              </label>
+              <label class="full">Bio
+                <textarea id="settingsBio" maxlength="280" rows="3" placeholder="A little about you"></textarea>
+              </label>
+              <label class="full">Status
+                <input type="text" id="settingsStatus" maxlength="100" placeholder="What are you up to?" />
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-white" id="saveProfileBtn">Save profile</button>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" id="settings-account">
+            <h4>Account</h4>
+            <p class="muted">Manage your account security.</p>
+            <div class="info-row"><span>Username</span><strong id="accountUsername"></strong></div>
+            <div class="divider"></div>
+            <h5>Change password</h5>
+            <div class="form-grid single">
+              <label>Current password
+                <input type="password" id="currentPassword" />
+              </label>
+              <label>New password
+                <input type="password" id="newPassword" minlength="6" />
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-white" id="changePasswordBtn">Update password</button>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" id="settings-privacy">
+            <h4>Privacy & Safety</h4>
+            <p class="muted">Control who can interact with you.</p>
+            <div class="panel-block">
+              <div class="panel-block-head">
+                <div>
+                  <strong>Blocked users</strong>
+                  <p class="muted small">Blocked users cannot start DMs with you or message you in DMs.</p>
+                </div>
+              </div>
+              <div id="blockedUsersList" class="blocked-list"></div>
+            </div>
+            <div class="panel-block">
+              <strong>Session</strong>
+              <p class="muted small">For your safety, you are logged out automatically when you close this tab.</p>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" id="settings-appearance">
+            <h4>Theme</h4>
+            <p class="muted">Choose how NetLearn Space looks for you.</p>
+            <div class="theme-options">
+              <label class="theme-option">
+                <input type="radio" name="themePref" value="dark" />
+                <span class="theme-swatch dark"></span>
+                <span>Dark</span>
+              </label>
+              <label class="theme-option">
+                <input type="radio" name="themePref" value="light" />
+                <span class="theme-swatch light"></span>
+                <span>Light</span>
+              </label>
+            </div>
+            <div class="settings-actions">
+              <button class="btn btn-white" id="saveThemeBtn">Save theme</button>
+            </div>
+          </div>
+
+          <div class="settings-pane hidden" id="settings-about">
+            <h4>About</h4>
+            <p class="muted">NetLearn Space is a lightweight real-time chat built for focused communities.</p>
+            <div class="panel-block">
+              <p class="muted small">Tips: Use the 3-dot menu in a chat to clear, lock, or customize it. Press and hold (or right-click) a message for actions.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast-wrap" id="toastWrap"></div>
+
+  <script src="/js/app.js"></script>
+</body>
+</html>
