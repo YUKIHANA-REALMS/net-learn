@@ -413,10 +413,7 @@
             <span>${escapeHtml(fmtTime(msg.created_at))}</span>
           </div>
           ${pin}
-          <div class="msg-bubble" data-bubble-id="${msg.id}">
-            ${reply}
-            <span class="msg-content">${content}</span>${edited}
-          </div>
+          <div class="msg-bubble" data-bubble-id="${msg.id}">${reply}<span class="msg-content">${content}</span>${edited}</div>
           ${reactions ? `<div class="reactions">${reactions}</div>` : ''}
         </div>
       </div>`;
