@@ -1179,27 +1179,29 @@
 
   function applyChatTheme() {
     const chat = state.activeChat;
-    const bg = $('chatBackground');
-    if (bg) {
-      bg.style.backgroundImage = '';
-      bg.style.backgroundSize = '';
-      bg.style.backgroundPosition = '';
-      bg.style.opacity = '';
-      bg.classList.remove('has-wallpaper');
+    // Paint wallpaper directly on the scrolling messages element so no parent/overlay
+    // layer can cover it during scrolling or on mobile GPUs. Only touch styles when
+    // they actually change, to avoid repaint flashes on presence updates.
+    let image = '';
+    let pos = '';
+    let color = '';
+    if (chat) {
+      if (chat.chat_theme === 'light') color = '#f2f2f2';
+      const wallpaper = chat.chat_wallpaper || '';
+      if (chat.chat_theme === 'custom' && wallpaper) {
+        const safe = wallpaper.replace(/'/g, "\\'");
+        image = `linear-gradient(rgba(0,0,0,0.22), rgba(0,0,0,0.22)), url('${safe}')`;
+        pos = 'center center';
+      }
     }
-    messagesEl.style.backgroundColor = '';
-    if (!chat) return;
-    if (chat.chat_theme === 'light') {
-      messagesEl.style.backgroundColor = '#f2f2f2';
+    if (messagesEl.style.backgroundImage !== image) {
+      messagesEl.style.backgroundImage = image;
+      messagesEl.style.backgroundSize = image ? 'cover' : '';
+      messagesEl.style.backgroundPosition = pos;
+      messagesEl.style.backgroundAttachment = image ? 'scroll' : '';
+      messagesEl.style.backgroundRepeat = image ? 'no-repeat' : '';
     }
-    const wallpaper = chat.chat_wallpaper || '';
-    if (bg && chat.chat_theme === 'custom' && wallpaper) {
-      const safe = wallpaper.replace(/'/g, "\\'");
-      bg.style.backgroundImage = `linear-gradient(rgba(0,0,0,0.42), rgba(0,0,0,0.42)), url('${safe}')`;
-      bg.style.backgroundSize = 'cover';
-      bg.style.backgroundPosition = 'center';
-      bg.classList.add('has-wallpaper');
-    }
+    if (messagesEl.style.backgroundColor !== color) messagesEl.style.backgroundColor = color;
   }
 
   function openUserManagement() {

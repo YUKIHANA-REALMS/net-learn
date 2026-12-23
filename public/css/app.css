@@ -143,9 +143,8 @@ body.theme-light .icon-btn:hover { background: #e2e2e2; color: #000; }
 
 /* Main */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; }
-.chat-background { position: absolute; inset: 0; z-index: 0; pointer-events: none; }
-.chat-header, .messages, .typing-indicator, .composer { position: relative; z-index: 1; }
 .chat-header { position: sticky; z-index: 10; }
+.messages, .typing-indicator, .composer { position: relative; z-index: 1; }
 .chat-header {
   height: 68px; padding: 0 20px; border-bottom: 1px solid var(--border);
   display: flex; align-items: center; gap: 14px; background: rgba(11,11,11,0.85); backdrop-filter: blur(8px);
@@ -183,7 +182,12 @@ body.theme-light .menu-item:hover { background: #f2f2f2; }
 .menu-item.danger { color: #ff6b70; }
 
 /* Messages */
-.messages { flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 20px 16px; display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+.messages {
+  flex: 1; min-width: 0; overflow-y: auto; overflow-x: hidden; padding: 24px 20px 16px;
+  display: flex; flex-direction: column; gap: 8px; align-items: flex-start;
+  background-repeat: no-repeat; background-position: center center; background-size: cover;
+  background-attachment: scroll;
+}
 .empty-state { margin: auto; text-align: center; max-width: 420px; padding: 40px 20px; color: var(--muted); }
 .empty-icon {
   width: 64px; height: 64px; border-radius: 18px; background: #161616; border: 1px solid #2c2c2c;
