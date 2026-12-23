@@ -140,6 +140,13 @@ body.theme-light .profile-bar { background: #efefef; border-color: #ddd; }
 body.theme-light .icon-btn { color: #444; }
 body.theme-light .icon-btn:hover { background: #e2e2e2; color: #000; }
 .settings-gear { color: #f0f0f0; }
+.notif-btn { position: relative; color: #f0f0f0; }
+.notif-badge {
+  position: absolute; top: 2px; right: 2px; min-width: 17px; height: 17px; padding: 0 4px;
+  border-radius: 999px; background: var(--danger); color: #fff; font-size: 10px; font-weight: 800;
+  display: inline-flex; align-items: center; justify-content: center; border: 2px solid #161616;
+}
+body.theme-light .notif-badge { border-color: #efefef; }
 
 /* Main */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; background: var(--bg); position: relative; }
@@ -501,7 +508,35 @@ body.theme-light .profile-card-banner { background: linear-gradient(135deg, #e6e
   border: 1px solid var(--border); font-size: 14px; line-height: 1.6; white-space: pre-wrap;
   overflow-wrap: anywhere; word-break: break-word;
 }
-.profile-card-actions { margin-top: 16px; display: flex; gap: 10px; }
+.profile-card-follow-stats {
+  display: flex; gap: 10px; margin-top: 16px;
+  border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); padding: 12px 0;
+}
+.follow-stat { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px; border-radius: 10px; }
+.follow-stat:hover:not(:disabled) { background: var(--bg-elev); }
+.follow-stat:disabled { opacity: .55; cursor: default; }
+.follow-stat strong { font-size: 17px; }
+.follow-stat span { font-size: 12px; color: var(--muted); }
+.profile-card-actions { margin-top: 16px; display: flex; gap: 10px; flex-wrap: wrap; }
+
+/* Notifications / follow requests */
+.notifications-panel {
+  width: min(440px, 100%); max-height: 82vh; display: flex; flex-direction: column;
+  background: #141414; border: 1px solid #333; border-radius: 18px; box-shadow: var(--shadow); color: var(--text);
+  margin: auto;
+}
+body.theme-light .notifications-panel { background: #fff; border-color: #ddd; }
+.notifications-body { padding: 14px 18px 18px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; }
+.notif-row { display: flex; align-items: center; gap: 10px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-elev); }
+.notif-row-info { min-width: 0; flex: 1; cursor: pointer; }
+.notif-row-info strong { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.notif-row-info span { display: block; font-size: 12px; color: var(--muted); }
+.notif-actions { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.follow-list-row { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--border); }
+.follow-list-row:last-child { border-bottom: none; }
+.follow-list-info { min-width: 0; flex: 1; }
+.follow-list-info strong { display: block; font-size: 14px; }
+.follow-list-info span { display: block; font-size: 12px; color: var(--muted); }
 @media (max-width: 520px) {
   .profile-card-body { padding: 0 16px 18px; }
   .avatar.xlarge { width: 76px; height: 76px; flex-basis: 76px; font-size: 28px; }

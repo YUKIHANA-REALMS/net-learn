@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=15" />
+  <link rel="stylesheet" href="/css/app.css?v=16" />
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
@@ -49,6 +49,13 @@
             <strong id="meName">User</strong>
             <span id="meStatus">Online</span>
           </div>
+        </button>
+        <button class="icon-btn notif-btn" id="openNotificationsBtn" aria-label="Notifications" title="Notifications">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+            <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+          </svg>
+          <span class="notif-badge hidden" id="notifBadge">0</span>
         </button>
         <button class="icon-btn settings-gear" id="openSettingsBtn" aria-label="Settings" title="Settings">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -295,6 +302,17 @@
     </div>
   </div>
 
+  <!-- Notifications / follow requests -->
+  <div class="modal-overlay" id="notificationsOverlay" aria-hidden="true">
+    <div class="notifications-panel" role="dialog" aria-modal="true" aria-label="Notifications">
+      <div class="modal-header">
+        <h3>Notifications</h3>
+        <button class="icon-btn" id="notificationsClose" aria-label="Close">✕</button>
+      </div>
+      <div class="notifications-body" id="notificationsBody"></div>
+    </div>
+  </div>
+
   <!-- Profile display pop-up -->
   <div class="profile-overlay" id="profileOverlay" aria-hidden="true">
     <div class="profile-card" role="dialog" aria-modal="true" aria-label="Profile">
@@ -309,6 +327,10 @@
         <div class="profile-card-status" id="profileStatus"></div>
         <div class="profile-card-pronouns hidden" id="profilePronouns"></div>
         <div class="profile-card-bio" id="profileBio"></div>
+        <div class="profile-card-follow-stats" id="profileFollowStats">
+          <button type="button" class="follow-stat" id="profileFollowersBtn"><strong id="profileFollowersCount">0</strong><span>Followers</span></button>
+          <button type="button" class="follow-stat" id="profileFollowingBtn"><strong id="profileFollowingCount">0</strong><span>Following</span></button>
+        </div>
         <div class="profile-card-actions" id="profileActions"></div>
       </div>
     </div>
@@ -316,6 +338,6 @@
 
   <div class="toast-wrap" id="toastWrap"></div>
 
-  <script src="/js/app.js?v=15"></script>
+  <script src="/js/app.js?v=16"></script>
 </body>
 </html>

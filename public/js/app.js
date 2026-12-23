@@ -19,6 +19,7 @@
     onlineUserIds: new Set(),
     presence: new Map(),
     profileCache: new Map(),
+    followRequests: [],
     recording: null,
   };
 
@@ -45,6 +46,9 @@
   const settingsOverlay = $('settingsOverlay');
   const contextMenu = $('messageContextMenu');
   const profileOverlay = $('profileOverlay');
+  const notificationsOverlay = $('notificationsOverlay');
+  const notificationsBody = $('notificationsBody');
+  const notifBadge = $('notifBadge');
   const toastWrap = $('toastWrap');
 
   // --- Utils ---
@@ -876,6 +880,19 @@
       }
       return;
     }
+    if (msg.type === 'follow_request') {
+      loadFollowRequests();
+      toast(`${msg.from?.nickname || msg.from?.username || 'Someone'} sent you a follow request.`, 'success');
+      return;
+    }
+    if (msg.type === 'follow_accepted') {
+      loadFollowRequests();
+      state.profileCache.delete(Number(msg.user_id));
+      loadChats();
+      toast('You are now connected. You can message each other.', 'success');
+      await refreshOpenProfile(msg.user_id);
+      return;
+    }
     if (msg.type === 'force_logout') {
       sessionStorage.removeItem('netlearn_token');
       sessionStorage.removeItem('netlearn_user');
@@ -930,7 +947,8 @@
 
   // --- New DM / Group ---
   $('newDmBtn').addEventListener('click', () => {
-    openModal('Start a direct message', `
+    openModal('Find people', `
+      <p class="muted small" style="margin-top:0">Search for anyone, view their profile, and follow them. You can chat once they accept your follow request.</p>
       <div class="field">
         <label>Find a user</label>
         <input id="dmSearchInput" type="text" placeholder="Search by username or nickname" />
@@ -957,14 +975,11 @@
                   <div class="muted small">@${escapeHtml(u.username)}</div>
                 </div>
               </div>
-              <button class="btn btn-white btn-small" data-start-dm="${u.id}">Message</button>
+              <button class="btn btn-white btn-small" data-view-user="${u.id}">View</button>
             </div>`).join('');
-          wrap.querySelectorAll('[data-start-dm]').forEach(btn => btn.addEventListener('click', async () => {
-            try {
-              const r = await api('/api/chats/dm', { method: 'POST', body: JSON.stringify({ user_id: Number(btn.dataset.startDm) }) });
-              closeModal();
-              await loadChats(r.chat_id);
-            } catch (err) { toast(err.message, 'error'); }
+          wrap.querySelectorAll('[data-view-user]').forEach(btn => btn.addEventListener('click', () => {
+            closeModal();
+            openProfilePopup(Number(btn.dataset.viewUser));
           }));
         } catch (err) { toast(err.message, 'error'); }
       }, 250);
@@ -974,6 +989,7 @@
 
   $('newGroupBtn').addEventListener('click', () => {
     openModal('Create a group', `
+      <p class="muted small" style="margin-top:0">You can add people who follow you (or whom you follow) with an accepted follow request.</p>
       <div class="field">
         <label>Group name</label>
         <input id="groupNameInput" type="text" maxlength="80" placeholder="e.g. Study Group" />
@@ -1374,9 +1390,44 @@
     if (bio && !deleted) { bioEl.textContent = bio; bioEl.style.display = ''; }
     else bioEl.style.display = 'none';
 
+    $('profileFollowersCount').textContent = String(user.followers_count ?? 0);
+    $('profileFollowingCount').textContent = String(user.following_count ?? 0);
+    const canViewFollows = mine || !!user.can_view_follows;
+    $('profileFollowersBtn').disabled = !canViewFollows;
+    $('profileFollowingBtn').disabled = !canViewFollows;
+    $('profileFollowersBtn').title = canViewFollows ? '' : 'Follow each other to view';
+    $('profileFollowingBtn').title = canViewFollows ? '' : 'Follow each other to view';
+    $('profileFollowersBtn').onclick = () => { if (canViewFollows) openFollowList(user.id, 'followers'); };
+    $('profileFollowingBtn').onclick = () => { if (canViewFollows) openFollowList(user.id, 'following'); };
+
     const actionsEl = $('profileActions');
-    actionsEl.innerHTML = mine ? '<button class="btn btn-ghost-dark" id="profileEditBtn">Edit profile</button>' : '';
-    if ($('profileEditBtn')) $('profileEditBtn').onclick = () => { closeProfilePopup(); openSettings('profile'); };
+    actionsEl.innerHTML = '';
+    const rel = user.relation || { iFollow: 'none', theyFollow: 'none' };
+    const btn = (id, label, cls) => `<button type="button" class="btn ${cls} btn-small" id="${id}">${label}</button>`;
+    if (mine) {
+      actionsEl.innerHTML = btn('profileEditBtn', 'Edit profile', 'btn-ghost-dark');
+      $('profileEditBtn').onclick = () => { closeProfilePopup(); openSettings('profile'); };
+    } else if (!deleted) {
+      if (rel.theyFollow === 'pending') {
+        actionsEl.innerHTML = btn('profileAcceptBtn', 'Accept follow', 'btn-white') + btn('profileIgnoreBtn', 'Ignore', 'btn-ghost-dark');
+        $('profileAcceptBtn').onclick = () => setFollowAction(user.id, 'accept');
+        $('profileIgnoreBtn').onclick = () => setFollowAction(user.id, 'ignore');
+      } else if (rel.iFollow === 'pending') {
+        actionsEl.innerHTML = btn('profileCancelReqBtn', 'Cancel request', 'btn-ghost-dark');
+        $('profileCancelReqBtn').onclick = () => setFollowAction(user.id, 'unfollow');
+      } else if (rel.iFollow === 'accepted') {
+        actionsEl.innerHTML = btn('profileUnfollowBtn', 'Following', 'btn-ghost-dark') + btn('profileMessageBtn', 'Message', 'btn-white');
+        $('profileUnfollowBtn').onclick = () => setFollowAction(user.id, 'unfollow');
+        $('profileMessageBtn').onclick = () => startDmWith(user.id);
+      } else if (rel.theyFollow === 'accepted') {
+        actionsEl.innerHTML = btn('profileFollowBackBtn', 'Follow back', 'btn-white') + btn('profileMessageBtn', 'Message', 'btn-ghost-dark');
+        $('profileFollowBackBtn').onclick = () => setFollowAction(user.id, 'request');
+        $('profileMessageBtn').onclick = () => startDmWith(user.id);
+      } else {
+        actionsEl.innerHTML = btn('profileFollowBtn', 'Follow', 'btn-white');
+        $('profileFollowBtn').onclick = () => setFollowAction(user.id, 'request');
+      }
+    }
   }
 
   async function openProfilePopup(userId) {
@@ -1416,6 +1467,125 @@
     const other = state.members.find(m => m.id !== state.me.id) || listChat?.other_user;
     if (other?.id) openProfilePopup(other.id);
   });
+
+  async function refreshOpenProfile(userId) {
+    if (profilePopupUserId !== Number(userId)) return;
+    try {
+      const data = await api(`/api/users/${userId}/profile`);
+      state.profileCache.set(Number(userId), data.user);
+      if (profilePopupUserId === Number(userId)) renderProfilePopup(data.user);
+    } catch {}
+  }
+
+  async function setFollowAction(userId, action) {
+    const id = Number(userId);
+    try {
+      await api(`/api/follows/${id}/${action}`, { method: 'POST' });
+      state.profileCache.delete(id);
+      await Promise.all([loadFollowRequests(), loadChats()]);
+      const messages = {
+        request: 'Follow request sent.',
+        accept: 'Follow request accepted. You can now message.',
+        ignore: 'Follow request ignored.',
+        unfollow: 'Unfollowed.'
+      };
+      toast(messages[action] || 'Done.', 'success');
+      await refreshOpenProfile(id);
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  async function startDmWith(userId) {
+    try {
+      const r = await api('/api/chats/dm', { method: 'POST', body: JSON.stringify({ user_id: Number(userId) }) });
+      closeProfilePopup();
+      closeNotifications();
+      await loadChats(r.chat_id);
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  async function openFollowList(userId, type) {
+    const title = type === 'followers' ? 'Followers' : 'Following';
+    openModal(title, '<p class="muted small">Loading...</p>');
+    try {
+      const data = await api(`/api/users/${userId}/follows?type=${type}`);
+      if (!data.users.length) { modalBody.innerHTML = `<p class="muted small" style="margin:0">No ${title.toLowerCase()} yet.</p>`; return; }
+      modalBody.innerHTML = data.users.map(u => `
+        <div class="follow-list-row">
+          ${avatarHtml(u.pfp_url, u.nickname || u.username, 'avatar')}
+          <div class="follow-list-info">
+            <strong>${escapeHtml(u.nickname || u.username)}</strong>
+            <span>@${escapeHtml(u.username)}</span>
+          </div>
+          <button type="button" class="btn btn-ghost-dark btn-small" data-view-follow="${u.id}">View</button>
+        </div>`).join('');
+      modalBody.querySelectorAll('[data-view-follow]').forEach(b => b.addEventListener('click', () => {
+        closeModal();
+        openProfilePopup(Number(b.dataset.viewFollow));
+      }));
+    } catch (err) { toast(err.message, 'error'); modalBody.innerHTML = `<p class="muted small">${escapeHtml(err.message)}</p>`; }
+  }
+
+  // --- Notifications ---
+  function renderFollowRequests() {
+    const reqs = state.followRequests || [];
+    const count = reqs.length;
+    notifBadge.textContent = count > 99 ? '99+' : String(count);
+    notifBadge.classList.toggle('hidden', count === 0);
+    if (!notificationsOverlay.classList.contains('show')) return;
+    if (!count) { notificationsBody.innerHTML = '<p class="muted small" style="margin:0">No pending follow requests.</p>'; return; }
+    notificationsBody.innerHTML = reqs.map(u => `
+      <div class="notif-row" data-notif-user="${u.id}">
+        ${avatarHtml(u.pfp_url, u.nickname || u.username, 'avatar')}
+        <div class="notif-row-info" data-notif-view="${u.id}">
+          <strong>${escapeHtml(u.nickname || u.username)}</strong>
+          <span>wants to follow you</span>
+        </div>
+        <div class="notif-actions">
+          <button type="button" class="btn btn-white btn-small" data-notif-accept="${u.id}">Accept</button>
+          <button type="button" class="btn btn-ghost-dark btn-small" data-notif-ignore="${u.id}">Ignore</button>
+        </div>
+      </div>`).join('');
+    notificationsBody.querySelectorAll('[data-notif-accept]').forEach(b => b.addEventListener('click', () => handleFollowRequest(Number(b.dataset.notifAccept), 'accept')));
+    notificationsBody.querySelectorAll('[data-notif-ignore]').forEach(b => b.addEventListener('click', () => handleFollowRequest(Number(b.dataset.notifIgnore), 'ignore')));
+    notificationsBody.querySelectorAll('[data-notif-view]').forEach(el => {
+      el.addEventListener('click', () => { closeNotifications(); openProfilePopup(Number(el.dataset.notifView)); });
+    });
+  }
+
+  async function loadFollowRequests() {
+    try {
+      const data = await api('/api/follows/requests');
+      state.followRequests = data.requests || [];
+      renderFollowRequests();
+    } catch {}
+  }
+
+  function openNotifications() {
+    notificationsOverlay.classList.add('show');
+    notificationsOverlay.setAttribute('aria-hidden', 'false');
+    renderFollowRequests();
+    loadFollowRequests();
+  }
+  function closeNotifications() {
+    notificationsOverlay.classList.remove('show');
+    notificationsOverlay.setAttribute('aria-hidden', 'true');
+  }
+  async function handleFollowRequest(userId, action) {
+    const id = Number(userId);
+    try {
+      await api(`/api/follows/${id}/${action}`, { method: 'POST' });
+      state.followRequests = state.followRequests.filter(x => Number(x.id) !== id);
+      state.profileCache.delete(id);
+      renderFollowRequests();
+      await loadChats();
+      toast(action === 'accept' ? 'Follow request accepted. You can now message.' : 'Follow request ignored.', 'success');
+      await refreshOpenProfile(id);
+    } catch (err) { toast(err.message, 'error'); }
+  }
+
+  $('openNotificationsBtn').addEventListener('click', openNotifications);
+  $('notificationsClose').addEventListener('click', closeNotifications);
+  notificationsOverlay.addEventListener('click', (e) => { if (e.target === notificationsOverlay) closeNotifications(); });
 
   // --- Settings ---
   function openSettings(tab='profile') {
@@ -1596,6 +1766,7 @@
       closeModal();
       closeSettings();
       closeProfilePopup();
+      closeNotifications();
       hideContextMenu();
       chatMenu.classList.remove('show');
       emojiPicker.classList.add('hidden');
@@ -1605,10 +1776,9 @@
   // --- Init ---
   async function init() {
     await loadMe();
-    await loadDeleteQuestions();
+    await Promise.all([loadDeleteQuestions(), loadFollowRequests()]);
     connectWs();
     await loadChats();
-    // auto-open first chat? no, show empty state
   }
 
   // chat theme applied in updateChatHeader()

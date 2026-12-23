@@ -281,9 +281,136 @@ app.post('/api/users/me/delete', auth, asyncHandler(async (req, res) => {
   await query(`UPDATE users SET is_deleted=true, nickname='Unknown user', username=$1, pronouns='', bio='', pfp_url='', banner_url='', status_text='', password_hash='deleted', last_seen=NOW() WHERE id=$2`, [`deleted_${req.user.id}`, req.user.id]);
   await query(`DELETE FROM sessions WHERE user_id=$1`, [req.user.id]);
   await query(`DELETE FROM recovery_answers WHERE user_id=$1`, [req.user.id]);
+  await query(`DELETE FROM follows WHERE follower_id=$1 OR followed_id=$1`, [req.user.id]);
   emitToUsers([req.user.id], { type: 'force_logout' });
   broadcastPresence(req.user.id, false, new Date().toISOString());
   res.json({ ok: true });
+}));
+
+// --- follows / notifications ---
+async function canTalk(a, b) {
+  const r = await query(`
+    SELECT 1 FROM follows
+    WHERE status='accepted'
+      AND ((follower_id=$1 AND followed_id=$2) OR (follower_id=$2 AND followed_id=$1))
+    LIMIT 1`, [a, b]);
+  return r.rowCount > 0;
+}
+
+async function followRelation(meId, otherId) {
+  const r = await query(`
+    SELECT follower_id, followed_id, status FROM follows
+    WHERE (follower_id=$1 AND followed_id=$2) OR (follower_id=$2 AND followed_id=$1)`, [meId, otherId]);
+  let iFollow = 'none';
+  let theyFollow = 'none';
+  for (const row of r.rows) {
+    if (Number(row.follower_id) === Number(meId)) iFollow = row.status;
+    else theyFollow = row.status;
+  }
+  return { iFollow, theyFollow };
+}
+
+async function followCounts(userId) {
+  const r = await query(`
+    SELECT
+      (SELECT COUNT(*)::int FROM follows f JOIN users u ON u.id=f.follower_id AND u.is_deleted=FALSE
+       WHERE f.followed_id=$1 AND f.status='accepted') AS followers_count,
+      (SELECT COUNT(*)::int FROM follows f JOIN users u ON u.id=f.followed_id AND u.is_deleted=FALSE
+       WHERE f.follower_id=$1 AND f.status='accepted') AS following_count`, [userId]);
+  return {
+    followers_count: Number(r.rows[0]?.followers_count || 0),
+    following_count: Number(r.rows[0]?.following_count || 0)
+  };
+}
+
+function followUserSummary(row) {
+  return {
+    id: row.id,
+    username: row.username,
+    nickname: row.nickname,
+    pfp_url: row.pfp_url || '',
+    status_text: row.status_text || '',
+    last_seen: row.last_seen || null,
+    is_deleted: !!row.is_deleted
+  };
+}
+
+app.get('/api/follows/requests', auth, asyncHandler(async (req, res) => {
+  const r = await query(`
+    SELECT u.id, u.username, u.nickname, u.pfp_url, u.status_text, u.last_seen, u.is_deleted, f.created_at
+    FROM follows f JOIN users u ON u.id=f.follower_id
+    WHERE f.followed_id=$1 AND f.status='pending' AND u.is_deleted = FALSE
+    ORDER BY f.created_at DESC`, [req.user.id]);
+  res.json({ requests: r.rows.map(x => ({ ...followUserSummary(x), requested_at: x.created_at })) });
+}));
+
+app.post('/api/follows/:id/request', auth, asyncHandler(async (req, res) => {
+  const targetId = Number(req.params.id);
+  if (!targetId || targetId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
+  const target = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [targetId]);
+  if (!target.rowCount) return res.status(404).json({ error: 'User not found.' });
+  if (await isBlockedEither(req.user.id, targetId)) return res.status(403).json({ error: 'Cannot follow this user.' });
+
+  const existing = await query(`SELECT status FROM follows WHERE follower_id=$1 AND followed_id=$2`, [req.user.id, targetId]);
+  if (existing.rowCount) return res.json({ status: existing.rows[0].status });
+
+  // If they already follow you, following back is instant (Instagram-style).
+  const reverse = await query(`SELECT status FROM follows WHERE follower_id=$1 AND followed_id=$2`, [targetId, req.user.id]);
+  const status = (reverse.rowCount && reverse.rows[0].status === 'accepted') ? 'accepted' : 'pending';
+  await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at) VALUES ($1,$2,$3,NOW())`, [req.user.id, targetId, status]);
+
+  if (status === 'accepted') {
+    emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
+    emitToUsers([req.user.id], { type: 'follow_accepted', user_id: targetId });
+  } else {
+    emitToUsers([targetId], { type: 'follow_request', from: followUserSummary(req.user) });
+  }
+  res.json({ status });
+}));
+
+app.post('/api/follows/:id/accept', auth, asyncHandler(async (req, res) => {
+  const requesterId = Number(req.params.id);
+  if (!requesterId || requesterId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
+  const r = await query(`UPDATE follows SET status='accepted', updated_at=NOW()
+                         WHERE follower_id=$1 AND followed_id=$2 AND status='pending' RETURNING id`, [requesterId, req.user.id]);
+  if (!r.rowCount) return res.status(404).json({ error: 'Follow request not found.' });
+  emitToUsers([requesterId], { type: 'follow_accepted', user_id: req.user.id });
+  emitToUsers([req.user.id], { type: 'follow_accepted', user_id: requesterId });
+  res.json({ ok: true });
+}));
+
+app.post('/api/follows/:id/ignore', auth, asyncHandler(async (req, res) => {
+  const requesterId = Number(req.params.id);
+  if (!requesterId) return res.status(400).json({ error: 'Invalid user.' });
+  await query(`DELETE FROM follows WHERE follower_id=$1 AND followed_id=$2 AND status='pending'`, [requesterId, req.user.id]);
+  res.json({ ok: true });
+}));
+
+app.post('/api/follows/:id/unfollow', auth, asyncHandler(async (req, res) => {
+  const targetId = Number(req.params.id);
+  if (!targetId) return res.status(400).json({ error: 'Invalid user.' });
+  await query(`DELETE FROM follows WHERE follower_id=$1 AND followed_id=$2`, [req.user.id, targetId]);
+  res.json({ ok: true });
+}));
+
+app.get('/api/users/:id/follows', auth, asyncHandler(async (req, res) => {
+  const id = Number(req.params.id);
+  const type = req.query.type === 'following' ? 'following' : 'followers';
+  if (!id) return res.status(400).json({ error: 'Invalid user.' });
+  if (id !== req.user.id && !(await canTalk(req.user.id, id))) {
+    return res.status(403).json({ error: 'Follow each other to view this list.' });
+  }
+  const sql = type === 'followers'
+    ? `SELECT u.id, u.username, u.nickname, u.pfp_url, u.status_text, u.last_seen, u.is_deleted
+       FROM follows f JOIN users u ON u.id=f.follower_id
+       WHERE f.followed_id=$1 AND f.status='accepted' AND u.is_deleted=FALSE
+       ORDER BY f.updated_at DESC, u.nickname`
+    : `SELECT u.id, u.username, u.nickname, u.pfp_url, u.status_text, u.last_seen, u.is_deleted
+       FROM follows f JOIN users u ON u.id=f.followed_id
+       WHERE f.follower_id=$1 AND f.status='accepted' AND u.is_deleted=FALSE
+       ORDER BY f.updated_at DESC, u.nickname`;
+  const r = await query(sql, [id]);
+  res.json({ users: r.rows.map(followUserSummary) });
 }));
 
 // --- user search / blocks / reports ---
@@ -306,18 +433,23 @@ function publicProfile(u) {
 app.get('/api/users/:id/profile', auth, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   if (!id) return res.status(400).json({ error: 'Invalid user.' });
-  if (id !== req.user.id) {
-    const shared = await query(`
-      SELECT 1 FROM chat_members a
-      JOIN chat_members b ON b.chat_id = a.chat_id
-      WHERE a.user_id=$1 AND b.user_id=$2 LIMIT 1`, [req.user.id, id]);
-    if (!shared.rowCount) return res.status(404).json({ error: 'User not found.' });
-  }
   const r = await query(`
     SELECT id, username, nickname, pronouns, bio, status_text, pfp_url, banner_url, last_seen, is_deleted
-    FROM users WHERE id=$1`, [id]);
+    FROM users WHERE id=$1 AND is_deleted = FALSE`, [id]);
   if (!r.rowCount) return res.status(404).json({ error: 'User not found.' });
-  res.json({ user: publicProfile(r.rows[0]) });
+  const user = publicProfile(r.rows[0]);
+  const [relation, counts] = await Promise.all([
+    id === req.user.id ? Promise.resolve({ iFollow: 'none', theyFollow: 'none' }) : followRelation(req.user.id, id),
+    followCounts(id)
+  ]);
+  res.json({
+    user: {
+      ...user,
+      ...counts,
+      relation,
+      can_view_follows: id === req.user.id || relation.iFollow === 'accepted' || relation.theyFollow === 'accepted'
+    }
+  });
 }));
 
 app.get('/api/users/search', auth, asyncHandler(async (req, res) => {
@@ -403,6 +535,13 @@ async function listChatsForUser(userId) {
     FROM chats c
     JOIN chat_members cm ON cm.chat_id=c.id
     WHERE cm.user_id=$1
+      AND (c.type='group' OR EXISTS (
+        SELECT 1 FROM chat_members cm3
+        JOIN follows f ON f.status='accepted'
+          AND ((f.follower_id=$1 AND f.followed_id=cm3.user_id)
+            OR (f.followed_id=$1 AND f.follower_id=cm3.user_id))
+        WHERE cm3.chat_id=c.id AND cm3.user_id<>$1
+      ))
     ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE chat_id=c.id), c.created_at) DESC
   `, [userId]);
   return r.rows;
@@ -418,6 +557,7 @@ app.post('/api/chats/dm', auth, asyncHandler(async (req, res) => {
   const target = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [targetId]);
   if (!target.rowCount) return res.status(404).json({ error: 'User not found.' });
   if (await isBlockedEither(req.user.id, targetId)) return res.status(403).json({ error: 'Cannot start chat with this user.' });
+  if (!(await canTalk(req.user.id, targetId))) return res.status(403).json({ error: 'Follow this user and wait for them to accept before messaging.' });
 
   const existing = await query(`
     SELECT c.id FROM chats c
@@ -444,13 +584,16 @@ app.post('/api/chats/group', auth, asyncHandler(async (req, res) => {
   const chatId = c.rows[0].id;
   await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'owner')`, [chatId, req.user.id]);
   await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [chatId, req.user.id]);
+  let added = 0;
   for (const id of memberIds) {
     const exists = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [id]);
-    if (exists.rowCount) {
+    if (exists.rowCount && await canTalk(req.user.id, id)) {
       await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member') ON CONFLICT DO NOTHING`, [chatId, id]);
       await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [chatId, id]);
+      added++;
     }
   }
+  if (!added) return res.status(403).json({ error: 'Follow each other and get accepted before creating a group.' });
   const members = await getChatMemberIds(chatId);
   emitToUsers(members, { type: 'chats_changed' });
   res.json({ chat_id: chatId });
@@ -489,6 +632,11 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   const chatId = Number(req.params.id);
   const m = await getMembership(chatId, req.user.id);
   if (!m) return res.status(404).json({ error: 'Chat not found.' });
+  const chatRow = (await query(`SELECT type FROM chats WHERE id=$1`, [chatId])).rows[0];
+  if (chatRow && chatRow.type === 'dm') {
+    const other = (await query(`SELECT user_id FROM chat_members WHERE chat_id=$1 AND user_id<>$2 LIMIT 1`, [chatId, req.user.id])).rows[0];
+    if (other && !(await canTalk(req.user.id, other.user_id))) return res.status(403).json({ error: 'Follow each other to view this chat.' });
+  }
   if (m.pin_hash) {
     const pin = String(req.query.pin || '');
     const ok = pin && await bcrypt.compare(pin, m.pin_hash);
@@ -575,7 +723,10 @@ app.post('/api/chats/:id/messages', auth, attachmentUpload.single('file'), async
   const chat = (await query(`SELECT * FROM chats WHERE id=$1`, [chatId])).rows[0];
   if (chat && chat.type === 'dm') {
     const other = (await query(`SELECT user_id FROM chat_members WHERE chat_id=$1 AND user_id<>$2 LIMIT 1`, [chatId, req.user.id])).rows[0];
-    if (other && await isBlockedEither(req.user.id, other.user_id)) return res.status(403).json({ error: 'Messaging is unavailable in this chat.' });
+    if (other) {
+      if (await isBlockedEither(req.user.id, other.user_id)) return res.status(403).json({ error: 'Messaging is unavailable in this chat.' });
+      if (!(await canTalk(req.user.id, other.user_id))) return res.status(403).json({ error: 'Follow each other before messaging.' });
+    }
   }
   if (replyTo) {
     const rr = await query(`SELECT id FROM messages WHERE id=$1 AND chat_id=$2`, [replyTo, chatId]);
