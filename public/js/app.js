@@ -17,11 +17,13 @@
     wsTimer: null,
     pendingContextMessage: null,
     onlineUserIds: new Set(),
+    wsHello: false,
+    friends: [],
     presence: new Map(),
     profileCache: new Map(),
     followRequests: [],
     recording: null,
-    currentView: 'chats',
+    currentView: 'friends',
   };
 
   // --- Elements ---
@@ -253,6 +255,83 @@
     const sameDay = new Date().toDateString() === d.toDateString();
     if (sameDay) return `last seen today at ${d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}`;
     return `last seen ${d.toLocaleDateString([], {month:'short', day:'numeric'})} ${d.toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}`;
+  }
+
+  // --- Friends (accepted follows) ---
+  function isFriendOnline(friend) {
+    if (!friend) return false;
+    if (state.wsHello) return state.onlineUserIds.has(Number(friend.id));
+    return !!friend.online;
+  }
+
+  async function loadFriends() {
+    try {
+      const data = await api('/api/friends');
+      state.friends = (data.friends || []).map(f => ({ ...f, online: !!f.online }));
+      renderFriends();
+    } catch (e) {
+      console.error('loadFriends failed', e);
+    }
+  }
+
+  function friendRowHtml(friend, online) {
+    const name = friend.nickname || friend.username || 'User';
+    const av = avatarHtml(friend.pfp_url, name, 'avatar');
+    const lastSeen = state.presence.get(Number(friend.id)) || friend.last_seen;
+    const status = online
+      ? '<span class="friend-status online">Online now</span>'
+      : `<span class="friend-status">${escapeHtml(formatLastSeen(lastSeen))}</span>`;
+    return `
+      <div class="friend-row" data-friend-id="${friend.id}">
+        <div class="avatar-wrap">${av}${online ? '<span class="online-dot"></span>' : ''}</div>
+        <div class="friend-row-info">
+          <strong>${escapeHtml(name)}</strong>
+          <span class="friend-username">@${escapeHtml(friend.username || '')}</span>
+          ${status}
+        </div>
+        <div class="friend-row-actions">
+          <button type="button" class="btn btn-white btn-small" data-friend-message="${friend.id}">Message</button>
+        </div>
+      </div>`;
+  }
+
+  function renderFriends() {
+    const onlineList = $('onlineFriendsList');
+    const offlineList = $('offlineFriendsList');
+    if (!onlineList || !offlineList) return;
+    const online = [];
+    const offline = [];
+    for (const f of state.friends) (isFriendOnline(f) ? online : offline).push(f);
+    const byName = (a, b) => (a.nickname || a.username || '').localeCompare(b.nickname || b.username || '', undefined, { sensitivity: 'base' });
+    online.sort(byName);
+    offline.sort(byName);
+    $('onlineFriendsCount').textContent = String(online.length);
+    $('offlineFriendsCount').textContent = String(offline.length);
+    onlineList.innerHTML = online.length
+      ? online.map(f => friendRowHtml(f, true)).join('')
+      : '<div class="friends-empty">No online friends right now.</div>';
+    offlineList.innerHTML = offline.length
+      ? offline.map(f => friendRowHtml(f, false)).join('')
+      : (state.friends.length ? '<div class="friends-empty">All your friends are online.</div>' : '<div class="friends-empty">No friends yet. Find people and follow them to connect.</div>');
+    onlineList.querySelectorAll('.friend-row').forEach(el => {
+      const id = Number(el.dataset.friendId);
+      el.addEventListener('click', () => openProfilePopup(id));
+    });
+    offlineList.querySelectorAll('.friend-row').forEach(el => {
+      const id = Number(el.dataset.friendId);
+      el.addEventListener('click', () => openProfilePopup(id));
+    });
+    onlineList.querySelectorAll('[data-friend-message]').forEach(btn => {
+      btn.addEventListener('click', (e) => { e.stopPropagation(); openDmFromFriends(Number(btn.dataset.friendMessage)); });
+    });
+    offlineList.querySelectorAll('[data-friend-message]').forEach(btn => {
+      btn.addEventListener('click', (e) => { e.stopPropagation(); openDmFromFriends(Number(btn.dataset.friendMessage)); });
+    });
+  }
+
+  async function openDmFromFriends(userId) {
+    showView('chats');
+    await startDmWith(userId);
   }
 
   function chatItemHtml(chat) {
@@ -846,9 +925,15 @@
 
   async function handleWs(msg) {
     if (msg.type === 'hello') {
-      (msg.online_user_ids || []).forEach(id => state.onlineUserIds.add(Number(id)));
+      state.wsHello = true;
+      state.onlineUserIds = new Set((msg.online_user_ids || []).map(Number));
       renderChatLists();
       updateChatHeader();
+      renderFriends();
+      if (profilePopupUserId && profileOverlay.classList.contains('show')) {
+        const cached = state.profileCache.get(profilePopupUserId);
+        if (cached) renderProfilePopup(cached);
+      }
       return;
     }
     if (msg.type === 'presence') {
@@ -857,6 +942,7 @@
       if (msg.last_seen) state.presence.set(uid, msg.last_seen);
       renderChatLists();
       updateChatHeader();
+      renderFriends();
       if (profilePopupUserId && profileOverlay.classList.contains('show')) {
         const cached = state.profileCache.get(profilePopupUserId);
         if (cached) renderProfilePopup(cached);
@@ -893,6 +979,7 @@
       loadFollowRequests();
       state.profileCache.delete(Number(msg.user_id));
       loadChats();
+      loadFriends();
       toast('You are now connected. You can message each other.', 'success');
       await refreshOpenProfile(msg.user_id);
       return;
@@ -1486,7 +1573,7 @@
     try {
       await api(`/api/follows/${id}/${action}`, { method: 'POST' });
       state.profileCache.delete(id);
-      await Promise.all([loadFollowRequests(), loadChats()]);
+      await Promise.all([loadFollowRequests(), loadChats(), loadFriends()]);
       const messages = {
         request: 'Follow request sent.',
         accept: 'Follow request accepted. You can now message.',
@@ -1581,7 +1668,7 @@
       state.followRequests = state.followRequests.filter(x => Number(x.id) !== id);
       state.profileCache.delete(id);
       renderFollowRequests();
-      await loadChats();
+      await Promise.all([loadChats(), loadFriends()]);
       toast(action === 'accept' ? 'Follow request accepted. You can now message.' : 'Follow request ignored.', 'success');
       await refreshOpenProfile(id);
     } catch (err) { toast(err.message, 'error'); }
@@ -1606,10 +1693,12 @@
     const sidebar = $('sidebar');
     const main = document.querySelector('main.main');
     const home = $('homeView');
+    const friends = $('friendsView');
     const profile = $('profileView');
     if (sidebar) sidebar.classList.toggle('hidden', !showChats);
     if (main) main.classList.toggle('hidden', !showChats);
     if (home) home.classList.toggle('hidden', name !== 'home');
+    if (friends) friends.classList.toggle('hidden', name !== 'friends');
     if (profile) profile.classList.toggle('hidden', name !== 'profile');
     if (!showChats) {
       sidebar?.classList.remove('open');
@@ -1617,6 +1706,7 @@
     }
     if (name === 'profile') renderProfilePage();
     if (name === 'home') refreshHomeStats();
+    if (name === 'friends') loadFriends();
     setActiveNav(name);
   }
 
@@ -1658,6 +1748,7 @@
       $(btnId)?.click();
     };
     $('homeFindPeopleBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
+    $('friendsFindPeopleBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
     $('homeNewDmBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
     $('homeNewGroupBtn')?.addEventListener('click', () => openChatsAction('newGroupBtn'));
     $('homeNotificationsBtn')?.addEventListener('click', openNotifications);
@@ -1861,10 +1952,11 @@
   async function init() {
     bindNavigation();
     await loadMe();
-    await Promise.all([loadDeleteQuestions(), loadFollowRequests()]);
+    await Promise.all([loadDeleteQuestions(), loadFollowRequests(), loadFriends()]);
     connectWs();
     await loadChats();
     renderProfilePage();
+    showView('friends');
   }
 
   // chat theme applied in updateChatHeader()

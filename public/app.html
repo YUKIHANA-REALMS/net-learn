@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=16" />
+  <link rel="stylesheet" href="/css/app.css?v=17" />
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
@@ -219,6 +219,34 @@
       </div>
     </section>
 
+    <!-- Friends view -->
+    <section class="view-panel hidden" id="friendsView" data-view-panel="friends">
+      <div class="view-header">
+        <div>
+          <p class="view-eyebrow">Your connections</p>
+          <h2 class="view-title">Friends</h2>
+          <p class="view-sub">People you follow who follow you back. Online status updates live.</p>
+        </div>
+        <button class="btn btn-white btn-small" id="friendsFindPeopleBtn">Find people</button>
+      </div>
+      <div class="friends-layout">
+        <div class="friends-panel">
+          <div class="friends-panel-head">
+            <h3><span class="online-dot"></span> Online friends :</h3>
+            <span class="friends-count" id="onlineFriendsCount">0</span>
+          </div>
+          <div class="friends-list" id="onlineFriendsList"></div>
+        </div>
+        <div class="friends-panel">
+          <div class="friends-panel-head">
+            <h3><span class="offline-dot"></span> Offline friends :</h3>
+            <span class="friends-count" id="offlineFriendsCount">0</span>
+          </div>
+          <div class="friends-list" id="offlineFriendsList"></div>
+        </div>
+      </div>
+    </section>
+
     <!-- Profile view -->
     <section class="view-panel hidden" id="profileView" data-view-panel="profile">
       <div class="view-header">
@@ -260,9 +288,13 @@
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
         <span>Home</span>
       </button>
-      <button class="bottom-nav-item active" data-nav="chats" aria-label="Chats" aria-pressed="true">
+      <button class="bottom-nav-item" data-nav="chats" aria-label="Chats" aria-pressed="false">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span>Chats</span>
+      </button>
+      <button class="bottom-nav-item active" data-nav="friends" aria-label="Friends" aria-pressed="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+        <span>Friends</span>
       </button>
       <button class="bottom-nav-item" data-nav="profile" aria-label="Profile" aria-pressed="false">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg>
@@ -467,6 +499,6 @@
 
   <div class="toast-wrap" id="toastWrap"></div>
 
-  <script src="/js/app.js?v=16"></script>
+  <script src="/js/app.js?v=17"></script>
 </body>
 </html>

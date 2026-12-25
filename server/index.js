@@ -373,6 +373,32 @@ function followUserSummary(row) {
   };
 }
 
+app.get('/api/friends', auth, asyncHandler(async (req, res) => {
+  const r = await query(`
+    SELECT DISTINCT u.id, u.username, u.nickname, u.pfp_url, u.status_text, u.last_seen, u.is_deleted
+    FROM follows f
+    JOIN users u ON u.id = CASE WHEN f.follower_id = $1 THEN f.followed_id ELSE f.follower_id END
+    WHERE f.status = 'accepted'
+      AND (f.follower_id = $1 OR f.followed_id = $1)
+      AND u.id <> $1
+      AND u.is_deleted = FALSE
+      AND NOT EXISTS (
+        SELECT 1 FROM blocks b
+        WHERE (b.blocker_id = $1 AND b.blocked_id = u.id)
+           OR (b.blocker_id = u.id AND b.blocked_id = $1)
+      )`, [req.user.id]);
+  const onlineIds = new Set(await getOnlineUserIds());
+  const friends = r.rows.map((u) => ({
+    ...followUserSummary(u),
+    online: onlineIds.has(Number(u.id))
+  }));
+  friends.sort((a, b) => {
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return (a.nickname || a.username || '').localeCompare(b.nickname || b.username || '', undefined, { sensitivity: 'base' });
+  });
+  res.json({ friends });
+}));
+
 app.get('/api/follows/requests', auth, asyncHandler(async (req, res) => {
   const r = await query(`
     SELECT u.id, u.username, u.nickname, u.pfp_url, u.status_text, u.last_seen, u.is_deleted, f.created_at
