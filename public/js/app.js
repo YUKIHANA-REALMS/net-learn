@@ -22,6 +22,7 @@
     presence: new Map(),
     profileCache: new Map(),
     followRequests: [],
+    followBack: [],
     recording: null,
     currentView: 'home',
   };
@@ -52,6 +53,10 @@
   const notificationsOverlay = $('notificationsOverlay');
   const notificationsBody = $('notificationsBody');
   const notifBadge = $('notifBadge');
+  const bottomNavNotifBadge = $('bottomNavNotifBadge');
+  const notifsRequestsList = $('notifsRequestsList');
+  const notifsFollowBackList = $('notifsFollowBackList');
+  const notifsRequestsCount = $('notifsRequestsCount');
   const toastWrap = $('toastWrap');
 
   // --- Utils ---
@@ -1616,12 +1621,66 @@
     } catch (err) { toast(err.message, 'error'); modalBody.innerHTML = `<p class="muted small">${escapeHtml(err.message)}</p>`; }
   }
 
-  // --- Notifications ---
+  // --- Notifications & follow back ---
+  function notifRow(u, sub, actions) {
+    return `
+      <div class="notif-row" data-notif-user="${u.id}">
+        ${avatarHtml(u.pfp_url, u.nickname || u.username, 'avatar')}
+        <div class="notif-row-info" data-notif-view="${u.id}">
+          <strong>${escapeHtml(u.nickname || u.username)}</strong>
+          <span>@${escapeHtml(u.username)}${sub ? '\n' + escapeHtml(sub) : ''}</span>
+        </div>
+        <div class="notif-actions">${actions}</div>
+      </div>`;
+  }
+
+  function renderNotificationsView() {
+    const reqs = state.followRequests || [];
+    const back = state.followBack || [];
+    if (notifsRequestsCount) notifsRequestsCount.textContent = String(reqs.length);
+    if (notifsRequestsList) {
+      notifsRequestsList.innerHTML = reqs.length
+        ? reqs.map(u => notifRow(u, 'wants to follow you',
+            `<button type="button" class="btn btn-white btn-small" data-notif-action="accept_follow_back" data-user-id="${u.id}">Accept &amp; follow back</button>
+             <button type="button" class="btn btn-ghost-dark btn-small" data-notif-action="ignore" data-user-id="${u.id}">Ignore</button>`)).join('')
+        : '<div class="notifs-empty">No pending follow requests right now.</div>';
+    }
+    if (notifsFollowBackList) {
+      notifsFollowBackList.innerHTML = back.length
+        ? back.map(u => notifRow(u, 'follows you — follow back to become friends',
+            `<button type="button" class="btn btn-white btn-small" data-notif-action="follow_back" data-user-id="${u.id}">Follow back</button>
+             <button type="button" class="btn btn-ghost-dark btn-small" data-notif-view="${u.id}">View</button>`)).join('')
+        : '<div class="notifs-empty">Everyone who follows you is already followed back.</div>';
+    }
+    document.querySelectorAll('[data-notif-action]').forEach(b => b.addEventListener('click', () => handleNotifAction(Number(b.dataset.userId), b.dataset.notifAction)));
+    document.querySelectorAll('[data-notif-view]').forEach(el => el.addEventListener('click', () => openProfilePopup(Number(el.dataset.notifView))));
+  }
+
+  async function loadFollowBack() {
+    if (!state.me) return;
+    try {
+      const data = await api(`/api/users/${encodeURIComponent(state.me.id)}/follows?type=followers`);
+      const followers = data.users || [];
+      const checked = await Promise.all(followers.slice(0, 30).map(async (u) => {
+        try {
+          const p = await api('/api/users/' + encodeURIComponent(u.id) + '/profile');
+          return p.user?.relation?.iFollow === 'none' ? u : null;
+        } catch { return null; }
+      }));
+      state.followBack = checked.filter(Boolean);
+    } catch { state.followBack = []; }
+    renderNotificationsView();
+  }
+
   function renderFollowRequests() {
     const reqs = state.followRequests || [];
     const count = reqs.length;
-    notifBadge.textContent = count > 99 ? '99+' : String(count);
-    notifBadge.classList.toggle('hidden', count === 0);
+    for (const el of [notifBadge, bottomNavNotifBadge]) {
+      if (!el) continue;
+      el.textContent = count > 99 ? '99+' : String(count);
+      el.classList.toggle('hidden', count === 0);
+    }
+    renderNotificationsView();
     if (!notificationsOverlay.classList.contains('show')) return;
     if (!count) { notificationsBody.innerHTML = '<p class="muted small" style="margin:0">No pending follow requests.</p>'; return; }
     notificationsBody.innerHTML = reqs.map(u => `
@@ -1652,31 +1711,42 @@
   }
 
   function openNotifications() {
-    notificationsOverlay.classList.add('show');
-    notificationsOverlay.setAttribute('aria-hidden', 'false');
-    renderFollowRequests();
-    loadFollowRequests();
+    showView('notifications');
   }
   function closeNotifications() {
     notificationsOverlay.classList.remove('show');
     notificationsOverlay.setAttribute('aria-hidden', 'true');
   }
-  async function handleFollowRequest(userId, action) {
+  async function handleNotifAction(userId, action) {
     const id = Number(userId);
     try {
-      await api(`/api/follows/${id}/${action}`, { method: 'POST' });
+      const endpoint = action === 'ignore' ? 'ignore' : 'request';
+      await api(`/api/follows/${id}/${endpoint}`, { method: 'POST' });
       state.followRequests = state.followRequests.filter(x => Number(x.id) !== id);
+      state.followBack = state.followBack.filter(x => Number(x.id) !== id);
       state.profileCache.delete(id);
       renderFollowRequests();
       await Promise.all([loadChats(), loadFriends()]);
-      toast(action === 'accept' ? 'Follow request accepted. You can now message.' : 'Follow request ignored.', 'success');
+      if (state.currentView === 'notifications') await loadFollowBack();
+      const msg = action === 'ignore' ? 'Follow request ignored.'
+        : action === 'accept_follow_back' ? 'Accepted and followed back — you are now friends!'
+        : 'Followed back — you are now friends!';
+      toast(msg, 'success');
       await refreshOpenProfile(id);
     } catch (err) { toast(err.message, 'error'); }
   }
+  async function handleFollowRequest(userId, action) {
+    if (action === 'accept') { await handleNotifAction(userId, 'accept_follow_back'); return; }
+    await handleNotifAction(userId, action);
+  }
 
   $('openNotificationsBtn').addEventListener('click', openNotifications);
-  $('notificationsClose').addEventListener('click', closeNotifications);
+  $('notificationsClose')?.addEventListener('click', closeNotifications);
   notificationsOverlay.addEventListener('click', (e) => { if (e.target === notificationsOverlay) closeNotifications(); });
+  $('notifsRefreshBtn')?.addEventListener('click', async () => {
+    await Promise.all([loadFollowRequests(), loadFollowBack()]);
+    toast('Notifications refreshed.', 'success');
+  });
 
   // --- App navigation (Home / Chats / Profile / Settings) ---
   function setActiveNav(name) {
@@ -1694,11 +1764,13 @@
     const main = document.querySelector('main.main');
     const home = $('homeView');
     const friends = $('friendsView');
+    const notifications = $('notificationsView');
     const profile = $('profileView');
     if (sidebar) sidebar.classList.toggle('hidden', !showChats);
     if (main) main.classList.toggle('hidden', !showChats);
     if (home) home.classList.toggle('hidden', name !== 'home');
     if (friends) friends.classList.toggle('hidden', name !== 'friends');
+    if (notifications) notifications.classList.toggle('hidden', name !== 'notifications');
     if (profile) profile.classList.toggle('hidden', name !== 'profile');
     if (!showChats) {
       sidebar?.classList.remove('open');
@@ -1707,6 +1779,7 @@
     if (name === 'profile') renderProfilePage();
     if (name === 'home') refreshHomeStats();
     if (name === 'friends') loadFriends();
+    if (name === 'notifications') { loadFollowRequests(); loadFollowBack(); }
     setActiveNav(name);
   }
 
@@ -1751,7 +1824,7 @@
     $('friendsFindPeopleBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
     $('homeNewDmBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
     $('homeNewGroupBtn')?.addEventListener('click', () => openChatsAction('newGroupBtn'));
-    $('homeNotificationsBtn')?.addEventListener('click', openNotifications);
+    $('homeNotificationsBtn')?.addEventListener('click', () => showView('notifications'));
     $('profileEditBtn')?.addEventListener('click', () => openSettings('profile'));
     $('profilePageSettingsBtn')?.addEventListener('click', () => openSettings('profile'));
     $('profilePageShareBtn')?.addEventListener('click', async () => {
