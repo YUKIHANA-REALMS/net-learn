@@ -410,10 +410,11 @@ body.theme-light .panel-block { background: #fafafa; }
   .sidebar-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.4); z-index: 25; }
   .sidebar-overlay.show { display: block; }
   .chat-header { padding: 0 12px; }
-  .messages { padding: 16px 12px; }
+  .messages { padding: 14px 12px 8px; }
   .main { padding-bottom: 0; }
-  .composer { padding: 0 12px calc(84px + env(safe-area-inset-bottom)); }
-  .typing-indicator { padding: 0 14px; }
+  .typing-indicator { min-height: 18px; padding: 2px 14px; font-size: 11px; }
+  .composer { padding: 0 10px calc(56px + env(safe-area-inset-bottom)); background: transparent; }
+  .composer-form { padding: 6px 6px 6px 8px; gap: 6px; border-radius: 14px; }
   .msg { max-width: 92%; }
   .msg-body { max-width: calc(100% - 38px); }
   .msg-bubble { max-width: 100%; }
@@ -734,23 +735,24 @@ body.theme-light .game-option.wrong { color: #a51f24; }
 
 /* Bottom nav */
 .bottom-nav {
-  position: fixed; left: 50%; transform: translateX(-50%); bottom: 14px;
-  display: flex; align-items: center; gap: 6px; padding: 8px 10px;
-  background: rgba(20,20,20,0.92); border: 1px solid #333; border-radius: 22px;
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: max(6px, env(safe-area-inset-bottom));
+  display: inline-flex; align-items: center; gap: 2px; padding: 4px 6px;
+  background: rgba(18,18,18,0.94); border: 1px solid #2e2e2e; border-radius: 16px;
   backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  box-shadow: 0 12px 40px rgba(0,0,0,0.45); z-index: 60;
+  box-shadow: 0 8px 24px rgba(0,0,0,0.38); z-index: 60;
+  width: auto; max-width: calc(100vw - 24px);
 }
-body.theme-light .bottom-nav { background: rgba(255,255,255,0.94); border-color: #d8d8d8; box-shadow: 0 10px 30px rgba(0,0,0,0.12); }
+body.theme-light .bottom-nav { background: rgba(255,255,255,0.96); border-color: #d8d8d8; box-shadow: 0 8px 20px rgba(0,0,0,0.1); }
 .bottom-nav-item {
-  min-width: 74px; padding: 10px 12px; border-radius: 14px; display: flex; flex-direction: column; align-items: center; gap: 4px;
-  color: #a8a8a8; transition: background .15s ease, color .15s ease, transform .1s ease;
+  min-width: 52px; padding: 6px 10px; border-radius: 11px; display: flex; flex-direction: column; align-items: center; gap: 2px;
+  color: #9a9a9a; transition: background .15s ease, color .15s ease, transform .1s ease;
 }
-.bottom-nav-item span { font-size: 11px; font-weight: 600; }
+.bottom-nav-item span { font-size: 10px; font-weight: 600; line-height: 1; }
 .bottom-nav-item:hover { color: var(--text); background: rgba(255,255,255,0.06); }
 body.theme-light .bottom-nav-item:hover { background: rgba(0,0,0,0.04); }
-.bottom-nav-item.active { color: #fff; background: #252525; }
+.bottom-nav-item.active { color: #fff; background: #262626; }
 body.theme-light .bottom-nav-item.active { color: #111; background: #ececec; }
-.bottom-nav-item svg { display: block; }
+.bottom-nav-item svg { display: block; width: 20px; height: 20px; }
 
 /* Icon-only attach menu labels layout */
 .attach-menu-item { display: flex; align-items: center; gap: 10px; }
@@ -767,15 +769,9 @@ body.theme-light .bottom-nav-item.active { color: #111; background: #ececec; }
   .view-header { flex-direction: column; align-items: flex-start; }
   .profile-page-body { padding: 0 16px 20px; }
   .main { padding-bottom: 0; }
-  .composer { padding: 0 10px calc(68px + env(safe-area-inset-bottom)); }
-  .bottom-nav {
-    left: 50%; right: auto; transform: translateX(-50%); width: auto; max-width: calc(100vw - 16px);
-    justify-content: center; gap: 2px; padding: 5px 6px; bottom: max(8px, env(safe-area-inset-bottom));
-    border-radius: 18px;
-  }
-  .bottom-nav-item { min-width: 0; flex: 0 0 auto; padding: 7px 11px; border-radius: 12px; gap: 2px; }
-  .bottom-nav-item svg { width: 20px; height: 20px; }
-  .bottom-nav-item span { font-size: 10px; }
+  .composer { padding: 0 10px calc(56px + env(safe-area-inset-bottom)); }
+  .bottom-nav { gap: 2px; padding: 4px 6px; max-width: calc(100vw - 16px); }
+  .bottom-nav-item { min-width: 52px; padding: 6px 9px; }
 }
 @media (max-width: 560px) {
   .games-grid { grid-template-columns: 1fr; }
