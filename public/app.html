@@ -11,8 +11,8 @@
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
-    <!-- Sidebar -->
-    <aside class="sidebar" id="sidebar">
+    <!-- Sidebar / Chats list -->
+    <aside class="sidebar" id="sidebar" data-view-panel="chats">
       <div class="sidebar-top">
         <div class="workspace-brand">
           <span class="brand-mark small">&lt;/&gt;</span>
@@ -21,7 +21,9 @@
             <span>Workspace</span>
           </div>
         </div>
-        <button class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close menu">✕</button>
+        <button class="icon-btn mobile-only" id="closeSidebarBtn" aria-label="Close menu">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
       </div>
 
       <div class="sidebar-actions">
@@ -69,10 +71,10 @@
     <div class="sidebar-overlay" id="sidebarOverlay"></div>
 
     <!-- Main chat area -->
-    <main class="main">
+    <main class="main" data-view-panel="chats">
       <header class="chat-header">
-        <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open menu">
-          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
+        <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open chats">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
         </button>
         <button class="icon-btn chat-menu-trigger" id="chatMenuBtn" aria-label="Chat options" title="Chat options">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>
@@ -115,14 +117,31 @@
             <span class="reply-preview-label">Replying to <strong id="replyPreviewName"></strong></span>
             <span class="reply-preview-content" id="replyPreviewContent"></span>
           </div>
-          <button class="icon-btn" id="cancelReplyBtn" aria-label="Cancel reply">✕</button>
+          <button class="icon-btn" id="cancelReplyBtn" aria-label="Cancel reply">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+          </button>
         </div>
         <div class="attach-menu hidden" id="attachMenu">
-          <button type="button" class="attach-menu-item" data-attach="image_video">🖼️ Photo / Video</button>
-          <button type="button" class="attach-menu-item" data-attach="file">📎 File</button>
-          <button type="button" class="attach-menu-item" data-attach="audio">🎵 Audio file</button>
-          <button type="button" class="attach-menu-item" data-attach="voice">🎤 Voice note</button>
-          <button type="button" class="attach-menu-item" data-attach="location">📍 Location</button>
+          <button type="button" class="attach-menu-item" data-attach="image_video">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="8.5" cy="9" r="1.2"/><path d="M21 15l-5-5L5 21"/></svg>
+            <span>Photo / Video</span>
+          </button>
+          <button type="button" class="attach-menu-item" data-attach="file">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5"/></svg>
+            <span>File</span>
+          </button>
+          <button type="button" class="attach-menu-item" data-attach="audio">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M9 18V5l12-2v13"/><circle cx="7" cy="18" r="2"/><circle cx="19" cy="16" r="2"/></svg>
+            <span>Audio file</span>
+          </button>
+          <button type="button" class="attach-menu-item" data-attach="voice">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3z"/><path d="M19 11a7 7 0 0 1-14 0"/><line x1="12" y1="18" x2="12" y2="22"/></svg>
+            <span>Voice note</span>
+          </button>
+          <button type="button" class="attach-menu-item" data-attach="location">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M21 10c0 7-9 12-9 12S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            <span>Location</span>
+          </button>
         </div>
         <div class="voice-recording hidden" id="voiceRecordingBar">
           <span class="voice-recording-dot"></span>
@@ -131,8 +150,12 @@
           <button type="button" class="btn btn-small btn-white" id="stopVoiceBtn">Send</button>
         </div>
         <form class="composer-form" id="composerForm">
-          <button type="button" class="icon-btn attach-btn" id="attachBtn" title="Attach">+</button>
-          <button type="button" class="icon-btn attach-btn" id="emojiBtn" title="Emoji">😊</button>
+          <button type="button" class="icon-btn attach-btn" id="attachBtn" title="Attach" aria-label="Attach">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+          </button>
+          <button type="button" class="icon-btn attach-btn" id="emojiBtn" title="Emoji" aria-label="Emoji">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M8 14s1.5 2 4 2 4-2 4-2"/><line x1="9" y1="9" x2="9.01" y2="9"/><line x1="15" y1="9" x2="15.01" y2="9"/></svg>
+          </button>
           <input type="text" id="messageInput" placeholder="Message..." autocomplete="off" maxlength="4000" enterkeyhint="send" />
           <button type="submit" class="send-btn" id="sendBtn" aria-label="Send">
             <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="22" y1="2" x2="11" y2="13"/><polygon points="22 2 15 22 11 13 2 9 22 2"/></svg>
@@ -144,6 +167,112 @@
         <div class="emoji-picker hidden" id="emojiPicker"></div>
       </div>
     </main>
+
+    <!-- Home view -->
+    <section class="view-panel hidden" id="homeView" data-view-panel="home">
+      <div class="view-header">
+        <div>
+          <p class="view-eyebrow">Welcome to NetLearn</p>
+          <h2 class="view-title">Home</h2>
+          <p class="view-sub">Find people, start chats, and keep learning together.</p>
+        </div>
+      </div>
+      <div class="home-grid">
+        <div class="home-card">
+          <div class="home-card-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+          </div>
+          <h3>Find people</h3>
+          <p>Search by username or nickname and send a follow request.</p>
+          <button class="btn btn-white btn-small" id="homeFindPeopleBtn">Search people</button>
+        </div>
+        <div class="home-card">
+          <div class="home-card-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+          </div>
+          <h3>Start a chat</h3>
+          <p>Message someone you follow, or create a group for your team.</p>
+          <div class="home-card-actions">
+            <button class="btn btn-white btn-small" id="homeNewDmBtn">New DM</button>
+            <button class="btn btn-ghost-dark btn-small" id="homeNewGroupBtn">New group</button>
+          </div>
+        </div>
+        <div class="home-card">
+          <div class="home-card-icon">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
+          </div>
+          <h3>Notifications</h3>
+          <p>See follow requests and accept people who want to connect.</p>
+          <button class="btn btn-ghost-dark btn-small" id="homeNotificationsBtn">Open notifications</button>
+        </div>
+      </div>
+      <div class="home-panel">
+        <div class="home-panel-head">
+          <h3>Quick start</h3>
+          <span class="muted small">Beginner friendly</span>
+        </div>
+        <div class="quick-steps">
+          <div class="quick-step"><span class="quick-step-num">1</span><div><strong>Create your profile</strong><p>Add a photo and bio so people recognize you.</p></div></div>
+          <div class="quick-step"><span class="quick-step-num">2</span><div><strong>Find a friend</strong><p>Use search to find someone by username.</p></div></div>
+          <div class="quick-step"><span class="quick-step-num">3</span><div><strong>Follow and chat</strong><p>After they accept, you can send messages instantly.</p></div></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Profile view -->
+    <section class="view-panel hidden" id="profileView" data-view-panel="profile">
+      <div class="view-header">
+        <div>
+          <p class="view-eyebrow">Your account</p>
+          <h2 class="view-title">Profile</h2>
+          <p class="view-sub">This is how others see you.</p>
+        </div>
+        <button class="btn btn-white btn-small" id="profileEditBtn">Edit profile</button>
+      </div>
+      <div class="profile-page-card">
+        <div class="profile-page-banner" id="profilePageBanner"></div>
+        <div class="profile-page-body">
+          <div class="avatar xlarge profile-page-avatar" id="profilePageAvatar"><span id="profilePageAvatarFallback">U</span></div>
+          <div class="profile-page-head">
+            <div>
+              <strong id="profilePageName">User</strong>
+              <span id="profilePageUsername">@username</span>
+            </div>
+          </div>
+          <p class="profile-page-status" id="profilePageStatus"></p>
+          <p class="profile-page-pronouns muted small" id="profilePagePronouns"></p>
+          <p class="profile-page-bio" id="profilePageBio">No bio yet.</p>
+          <div class="profile-card-follow-stats profile-page-stats">
+            <button type="button" class="follow-stat" id="profilePageFollowersBtn"><strong id="profilePageFollowersCount">0</strong><span>Followers</span></button>
+            <button type="button" class="follow-stat" id="profilePageFollowingBtn"><strong id="profilePageFollowingCount">0</strong><span>Following</span></button>
+          </div>
+          <div class="profile-page-actions">
+            <button class="btn btn-ghost-dark btn-small" id="profilePageSettingsBtn">Open settings</button>
+            <button class="btn btn-ghost-dark btn-small" id="profilePageShareBtn">Copy username</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom navigation -->
+    <nav class="bottom-nav" id="bottomNav" aria-label="Main navigation">
+      <button class="bottom-nav-item" data-nav="home" aria-label="Home" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
+        <span>Home</span>
+      </button>
+      <button class="bottom-nav-item active" data-nav="chats" aria-label="Chats" aria-pressed="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
+        <span>Chats</span>
+      </button>
+      <button class="bottom-nav-item" data-nav="profile" aria-label="Profile" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21a8 8 0 0 0-16 0"/><circle cx="12" cy="7" r="4"/></svg>
+        <span>Profile</span>
+      </button>
+      <button class="bottom-nav-item" data-nav="settings" aria-label="Settings" aria-pressed="false">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1 1 0 0 0 .2 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1 1 0 0 0-1.8.2 1 1 0 0 0-.2.6V21a2 2 0 0 1-4 0v-.1a1 1 0 0 0-1.8-.2 1 1 0 0 0-1.8-.2l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1 1 0 0 0-.2-1.8 1 1 0 0 0-.6-.2H3a2 2 0 0 1 0-4h.1a1 1 0 0 0 .2-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1 1 0 0 0 1.8-.2 1 1 0 0 0 .2-.6V3a2 2 0 0 1 4 0v.1a1 1 0 0 0 1.8.2 1 1 0 0 0 1.8.2l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1 1 0 0 0 .2 1.8 1 1 0 0 0 .6.2H21a2 2 0 0 1 0 4h-.1a1 1 0 0 0-.6.2z"/></svg>
+        <span>Settings</span>
+      </button>
+    </nav>
   </div>
 
   <!-- Generic modal -->
@@ -151,7 +280,7 @@
     <div class="modal" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3 id="modalTitle">Modal</h3>
-        <button class="icon-btn" id="modalClose" aria-label="Close">✕</button>
+        <button class="icon-btn" id="modalClose" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
       </div>
       <div class="modal-body" id="modalBody"></div>
       <div class="modal-footer" id="modalFooter"></div>
@@ -172,7 +301,7 @@
     <div class="modal modal-settings" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h3>Settings</h3>
-        <button class="icon-btn" id="settingsClose" aria-label="Close">✕</button>
+        <button class="icon-btn" id="settingsClose" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
       </div>
       <div class="settings-layout">
         <div class="settings-nav">
@@ -307,7 +436,7 @@
     <div class="notifications-panel" role="dialog" aria-modal="true" aria-label="Notifications">
       <div class="modal-header">
         <h3>Notifications</h3>
-        <button class="icon-btn" id="notificationsClose" aria-label="Close">✕</button>
+        <button class="icon-btn" id="notificationsClose" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
       </div>
       <div class="notifications-body" id="notificationsBody"></div>
     </div>
@@ -316,7 +445,7 @@
   <!-- Profile display pop-up -->
   <div class="profile-overlay" id="profileOverlay" aria-hidden="true">
     <div class="profile-card" role="dialog" aria-modal="true" aria-label="Profile">
-      <button class="icon-btn profile-card-close" id="profileClose" aria-label="Close">✕</button>
+      <button class="icon-btn profile-card-close" id="profileClose" aria-label="Close"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg></button>
       <div class="profile-card-banner" id="profileBanner"></div>
       <div class="profile-card-body">
         <div class="avatar xlarge" id="profileAvatar"><span>U</span></div>

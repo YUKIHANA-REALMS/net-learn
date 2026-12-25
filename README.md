@@ -17,19 +17,42 @@ NetLearn looks like a coding learning platform on the public homepage, but after
 - Account/privacy settings: change password, blocked users list
 - Responsive/minimal dark UI (black/white base, red/yellow/green for status actions)
 
-## Quick Install (VPS)
+## Quick Install (VPS / proot / Docker)
 
 ```bash
 sudo bash install.sh
 ```
 
+In containers or proot-distro where you are already root, run:
+
+```bash
+bash install.sh
+```
+
+The interactive menu supports:
+- **Install** — fresh setup with automatic port selection
+- **Update** — pull latest code and restart
+- **Reinstall** — repair packages, DB user, `.env`, dependencies, and service while keeping data
+- **Fix** — auto-repair common port/DB/dependency/permission issues
+- **Factory reset** — erase all users/chats/uploads and start clean (asks for `RESET`)
+- **Delete** — remove service, app files, and optionally the database
+- **Status** — show detected environment, ports, and health
+
+Direct commands also work: `bash install.sh install|update|reinstall|fix|factory-reset|delete|status`.
+
+Environment support:
+- Ubuntu/Debian (`apt`) with `systemd` or `pg_ctlcluster`
+- Fedora/RHEL (`dnf`/`yum`), Alpine (`apk`), Arch (`pacman`)
+- `proot-distro` / Termux containers without systemd
+- Docker containers with or without systemd (uses background process mode when systemd is unavailable)
+
 The installer will:
-- install Node.js + PostgreSQL (Ubuntu/Debian apt, or dnf/yum)
+- install Node.js 18+ and PostgreSQL when missing
 - pick free ports (defaults: app `8000`, DB `8001`)
 - configure PostgreSQL to listen on the selected DB port
 - create DB/user and `.env`
 - install npm dependencies
-- create/start a `systemd` service (`netlearn`)
+- create/start a `systemd` service when available, or run as a managed background process otherwise
 - print the app URL
 
 ## Manual Run (for development)

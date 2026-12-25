@@ -21,6 +21,7 @@
     profileCache: new Map(),
     followRequests: [],
     recording: null,
+    currentView: 'chats',
   };
 
   // --- Elements ---
@@ -158,30 +159,33 @@
   function applyMe() {
     const me = state.me;
     if (!me) return;
-    state.profileCache.delete(Number(me.id));
-    $('meName').textContent = me.nickname || me.username;
+    const name = me.nickname || me.username || 'User';
+    $('meName').textContent = name;
     $('meStatus').textContent = me.status_text || 'Online';
+    $('settingsPreviewName').textContent = name;
+    $('settingsPreviewUsername').textContent = '@' + me.username;
     const av = $('meAvatar');
-    av.innerHTML = me.pfp_url ? `<img src="${escapeHtml(me.pfp_url)}" alt="">` : `<span>${escapeHtml(initials(me.nickname))}</span>`;
-    // settings preview
+    if (av) av.innerHTML = me.pfp_url ? `<img src="${escapeHtml(me.pfp_url)}" alt="">` : `<span id="meAvatarFallback">${escapeHtml(initials(name))}</span>`;
+    const sav = $('settingsAvatarPreview');
+    if (sav) sav.innerHTML = me.pfp_url ? `<img src="${escapeHtml(me.pfp_url)}" alt="">` : `<span id="settingsAvatarFallback">${escapeHtml(initials(name))}</span>`;
+    const banner = $('settingsBannerPreview');
+    if (banner) { banner.style.backgroundImage = me.banner_url ? `url('${String(me.banner_url).replace(/'/g, "\\'")}')` : ''; banner.classList.toggle('has-image', !!me.banner_url); }
+    $('accountUsername').textContent = '@' + me.username;
     $('settingsNickname').value = me.nickname || '';
     $('settingsPronouns').value = me.pronouns || '';
     $('settingsBio').value = me.bio || '';
     $('settingsStatus').value = me.status_text || '';
-    $('settingsPreviewName').textContent = me.nickname || me.username;
-    $('settingsPreviewUsername').textContent = '@' + me.username;
-    $('accountUsername').textContent = me.username;
-    const sav = $('settingsAvatarPreview');
-    sav.innerHTML = me.pfp_url ? `<img src="${escapeHtml(me.pfp_url)}" alt="">` : `<span id="settingsAvatarFallback">${escapeHtml(initials(me.nickname))}</span>`;
-    const banner = $('settingsBannerPreview');
-    if (me.banner_url) {
-      banner.style.backgroundImage = `url('${me.banner_url.replace(/'/g, "\\'")}')`;
-      banner.innerHTML = '';
-    } else {
-      banner.style.backgroundImage = '';
-      banner.innerHTML = '<span class="banner-hint">Banner</span>';
-    }
     document.querySelectorAll('input[name="themePref"]').forEach(r => { r.checked = r.value === (me.theme_pref || 'dark'); });
+
+    // Profile page
+    const setText = (id, val) => { const el=$(id); if (el) el.textContent = val; };
+    setText('profilePageName', name);
+    setText('profilePageUsername', '@' + me.username);
+    setText('profilePageStatus', me.status_text || 'No status yet.');
+    const pPron = $('profilePagePronouns'); if (pPron) { pPron.textContent = me.pronouns || ''; pPron.classList.toggle('hidden', !me.pronouns); }
+    setText('profilePageBio', me.bio || 'No bio yet. Tap Edit profile to add one.');
+    const pAv = $('profilePageAvatar'); if (pAv) pAv.innerHTML = me.pfp_url ? `<img src="${escapeHtml(me.pfp_url)}" alt="">` : `<span id="profilePageAvatarFallback">${escapeHtml(initials(name))}</span>`;
+    const pBanner = $('profilePageBanner'); if (pBanner) pBanner.style.backgroundImage = me.banner_url ? `url('${String(me.banner_url).replace(/'/g, "\\'")}')` : '';
   }
 
   function applyTheme(theme) {
@@ -211,12 +215,12 @@
   function msgPreviewText(lm) {
     if (!lm) return 'No messages yet';
     if (lm.deleted) return 'Message deleted';
-    if (lm.kind === 'image') return '📷 Photo';
-    if (lm.kind === 'video') return '🎬 Video';
-    if (lm.kind === 'audio') return '🎵 Audio';
-    if (lm.kind === 'voice') return '🎤 Voice note';
-    if (lm.kind === 'file') return '📎 ' + (lm.attachment_name || 'File');
-    if (lm.kind === 'location') return '📍 Location';
+    if (lm.kind === 'image') return 'Photo';
+    if (lm.kind === 'video') return 'Video';
+    if (lm.kind === 'audio') return 'Audio';
+    if (lm.kind === 'voice') return 'Voice note';
+    if (lm.kind === 'file') return (lm.attachment_name || 'File');
+    if (lm.kind === 'location') return 'Location';
     return lm.content || '';
   }
   function chatPreview(chat) {
@@ -256,7 +260,7 @@
     const active = chat.id === state.activeChatId ? 'active' : '';
     const time = chat.last_message?.created_at ? fmtTime(chat.last_message.created_at) : '';
     const unread = chat.unread_count > 0 ? `<span class="unread-badge">${chat.unread_count}</span>` : '';
-    const lock = chat.locked ? ' 🔒' : '';
+    const lock = chat.locked ? ' (locked)' : '';
     const online = chat.type === 'dm' && chat.other_user?.id && isOnline(chat.other_user.id);
     const avatar = chat.type === 'dm'
       ? `<div class="avatar-wrap">${avatarHtml(av.url, av.name, 'avatar')}${online ? '<span class="online-dot"></span>' : ''}</div>`
@@ -456,7 +460,7 @@
     const replyText = msg.reply_kind === 'image' ? 'Photo' : msg.reply_kind === 'video' ? 'Video' : msg.reply_kind === 'audio' ? 'Audio' : msg.reply_kind === 'voice' ? 'Voice note' : msg.reply_kind === 'file' ? (msg.reply_attachment_name || 'File') : msg.reply_kind === 'location' ? 'Location' : (msg.reply_content || '');
     const reply = msg.reply_to ? `<div class="reply-snippet"><strong>${escapeHtml(msg.reply_nickname || 'User')}</strong><span>${escapeHtml(String(replyText).slice(0, 120))}</span></div>` : '';
     const edited = msg.edited_at && !deleted ? '<div class="msg-edited">(edited)</div>' : '';
-    const pin = msg.pinned ? '<div class="pin-tag">📌 Pinned</div>' : '';
+    const pin = msg.pinned ? '<div class="pin-tag">Pinned</div>' : '';
     const reactions = (msg.reactions || []).map(r => `
       <button class="reaction-chip ${r.mine ? 'mine' : ''}" data-react-msg="${msg.id}" data-emoji="${escapeHtml(r.emoji)}">
         ${escapeHtml(r.emoji)} ${r.count}
@@ -473,7 +477,7 @@
       const label = msg.kind === 'voice' ? 'Voice note' : (msg.attachment_name || 'Audio');
       bodyHtml = `<div class="msg-content">${escapeHtml(label)}</div><div class="msg-media"><audio class="msg-audio" controls preload="metadata" src="${escapeHtml(msg.attachment_url)}"></audio></div>`;
     } else if (msg.kind === 'file' && msg.attachment_url) {
-      bodyHtml = `${msg.content ? `<div class="msg-content">${escapeHtml(msg.content)}</div>` : ''}<div class="msg-media"><a class="msg-file" href="${escapeHtml(msg.attachment_url)}" target="_blank" rel="noopener"><span>📎</span><span class="msg-file-name">${escapeHtml(msg.attachment_name || 'File')}</span></a></div>`;
+      bodyHtml = `${msg.content ? `<div class="msg-content">${escapeHtml(msg.content)}</div>` : ''}<div class="msg-media"><a class="msg-file" href="${escapeHtml(msg.attachment_url)}" target="_blank" rel="noopener"><span class="msg-file-icon"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M14 2H7a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7z"/><path d="M14 2v5h5"/></svg></span><span class="msg-file-name">${escapeHtml(msg.attachment_name || 'File')}</span></a></div>`;
     } else if (msg.kind === 'location') {
       let loc = null;
       try { loc = JSON.parse(msg.content || '{}'); } catch {}
@@ -481,7 +485,7 @@
       const has = Number.isFinite(lat) && Number.isFinite(lng);
       const href = has ? `https://www.openstreetmap.org/?mlat=${encodeURIComponent(lat)}&mlon=${encodeURIComponent(lng)}#map=16/${encodeURIComponent(lat)}/${encodeURIComponent(lng)}` : '#';
       const label = loc?.label || 'Shared location';
-      bodyHtml = `<div class="msg-content">📍 ${escapeHtml(label)}</div>${has ? `<div class="msg-media"><a class="msg-location" href="${href}" target="_blank" rel="noopener">Open map (${lat.toFixed(5)}, ${lng.toFixed(5)})</a></div>` : ''}`;
+      bodyHtml = `<div class="msg-content">${escapeHtml(label)}</div>${has ? `<div class="msg-media"><a class="msg-location" href="${href}" target="_blank" rel="noopener"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" style="vertical-align:-2px"><path d="M21 10c0 7-9 12-9 12S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg> Open map (${lat.toFixed(5)}, ${lng.toFixed(5)})</a></div>` : ''}`;
     } else {
       bodyHtml = `<div class="msg-content">${escapeHtml(msg.content || '')}</div>`;
     }
@@ -1014,7 +1018,7 @@
       wrap.innerHTML = Array.from(selected.values()).map(u => `
         <span style="display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border:1px solid #444;border-radius:999px;margin:4px 6px 0 0;font-size:13px">
           ${escapeHtml(u.nickname || u.username)}
-          <button data-remove-member="${u.id}" style="color:#ff6b70">✕</button>
+          <button data-remove-member="${u.id}" style="color:#ff6b70" aria-label="Remove">Remove</button>
         </span>`).join('');
       wrap.querySelectorAll('[data-remove-member]').forEach(b => b.addEventListener('click', () => { selected.delete(Number(b.dataset.removeMember)); renderSelected(); }));
     };
@@ -1587,6 +1591,85 @@
   $('notificationsClose').addEventListener('click', closeNotifications);
   notificationsOverlay.addEventListener('click', (e) => { if (e.target === notificationsOverlay) closeNotifications(); });
 
+  // --- App navigation (Home / Chats / Profile / Settings) ---
+  function setActiveNav(name) {
+    document.querySelectorAll('.bottom-nav-item[data-nav]').forEach(btn => {
+      const active = btn.dataset.nav === name;
+      btn.classList.toggle('active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
+  function showView(name) {
+    state.currentView = name;
+    const showChats = name === 'chats';
+    const sidebar = $('sidebar');
+    const main = document.querySelector('main.main');
+    const home = $('homeView');
+    const profile = $('profileView');
+    if (sidebar) sidebar.classList.toggle('hidden', !showChats);
+    if (main) main.classList.toggle('hidden', !showChats);
+    if (home) home.classList.toggle('hidden', name !== 'home');
+    if (profile) profile.classList.toggle('hidden', name !== 'profile');
+    if (!showChats) {
+      sidebar?.classList.remove('open');
+      $('sidebarOverlay')?.classList.remove('show');
+    }
+    if (name === 'profile') renderProfilePage();
+    if (name === 'home') refreshHomeStats();
+    setActiveNav(name);
+  }
+
+  async function refreshHomeStats() {
+    await loadFollowRequests().catch(() => {});
+    renderProfilePage();
+  }
+
+  function renderProfilePage() {
+    const me = state.me;
+    if (!me) return;
+    applyMe();
+    api('/api/users/' + encodeURIComponent(me.id) + '/profile').then(data => {
+      const u = data.user || {};
+      const f = $('profilePageFollowersCount'); if (f) f.textContent = String(u.followers_count ?? 0);
+      const g = $('profilePageFollowingCount'); if (g) g.textContent = String(u.following_count ?? 0);
+      const fb = $('profilePageFollowersBtn');
+      const gb = $('profilePageFollowingBtn');
+      if (fb) fb.onclick = () => openFollowList(me.id, 'followers');
+      if (gb) gb.onclick = () => openFollowList(me.id, 'following');
+    }).catch(() => {});
+  }
+
+  function bindNavigation() {
+    document.querySelectorAll('.bottom-nav-item[data-nav]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const nav = btn.dataset.nav;
+        if (nav === 'settings') {
+          setActiveNav('settings');
+          openSettings('profile');
+          return;
+        }
+        showView(nav);
+      });
+    });
+    const openChatsAction = (btnId) => {
+      showView('chats');
+      if (window.innerWidth <= 900) openSidebar();
+      $(btnId)?.click();
+    };
+    $('homeFindPeopleBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
+    $('homeNewDmBtn')?.addEventListener('click', () => openChatsAction('newDmBtn'));
+    $('homeNewGroupBtn')?.addEventListener('click', () => openChatsAction('newGroupBtn'));
+    $('homeNotificationsBtn')?.addEventListener('click', openNotifications);
+    $('profileEditBtn')?.addEventListener('click', () => openSettings('profile'));
+    $('profilePageSettingsBtn')?.addEventListener('click', () => openSettings('profile'));
+    $('profilePageShareBtn')?.addEventListener('click', async () => {
+      const name = state.me?.username ? '@' + state.me.username : '';
+      try { await navigator.clipboard.writeText(name); toast('Username copied.', 'success'); }
+      catch { window.prompt('Copy username:', name); }
+    });
+  }
+
   // --- Settings ---
   function openSettings(tab='profile') {
     settingsOverlay.classList.add('show');
@@ -1598,6 +1681,7 @@
   function closeSettings() {
     settingsOverlay.classList.remove('show');
     settingsOverlay.setAttribute('aria-hidden', 'true');
+    setActiveNav(state.currentView || 'chats');
   }
   function switchSettingsTab(tab) {
     document.querySelectorAll('.settings-nav-item[data-settings-tab]').forEach(btn => {
@@ -1775,10 +1859,12 @@
 
   // --- Init ---
   async function init() {
+    bindNavigation();
     await loadMe();
     await Promise.all([loadDeleteQuestions(), loadFollowRequests()]);
     connectWs();
     await loadChats();
+    renderProfilePage();
   }
 
   // chat theme applied in updateChatHeader()

@@ -324,10 +324,11 @@ async function followCounts(userId) {
 }
 
 function followUserSummary(row) {
+  if (!row) return null;
   return {
-    id: row.id,
-    username: row.username,
-    nickname: row.nickname,
+    id: Number(row.id),
+    username: row.username || 'user',
+    nickname: row.nickname || 'User',
     pfp_url: row.pfp_url || '',
     status_text: row.status_text || '',
     last_seen: row.last_seen || null,
@@ -346,33 +347,60 @@ app.get('/api/follows/requests', auth, asyncHandler(async (req, res) => {
 
 app.post('/api/follows/:id/request', auth, asyncHandler(async (req, res) => {
   const targetId = Number(req.params.id);
-  if (!targetId || targetId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
-  const target = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [targetId]);
+  if (!Number.isFinite(targetId) || targetId <= 0 || targetId === req.user.id) {
+    return res.status(400).json({ error: 'Invalid user.' });
+  }
+  const target = await query(`SELECT id, username, nickname, pfp_url, status_text, last_seen, is_deleted FROM users WHERE id=$1 AND is_deleted = FALSE`, [targetId]);
   if (!target.rowCount) return res.status(404).json({ error: 'User not found.' });
   if (await isBlockedEither(req.user.id, targetId)) return res.status(403).json({ error: 'Cannot follow this user.' });
 
   const existing = await query(`SELECT status FROM follows WHERE follower_id=$1 AND followed_id=$2`, [req.user.id, targetId]);
-  if (existing.rowCount) return res.json({ status: existing.rows[0].status });
+  if (existing.rowCount) return res.json({ ok: true, status: existing.rows[0].status });
 
-  // If they already follow you, following back is instant (Instagram-style).
+  // If they already requested/follow you, make it an accepted connection both ways where appropriate.
   const reverse = await query(`SELECT status FROM follows WHERE follower_id=$1 AND followed_id=$2`, [targetId, req.user.id]);
-  const status = (reverse.rowCount && reverse.rows[0].status === 'accepted') ? 'accepted' : 'pending';
-  await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at) VALUES ($1,$2,$3,NOW())`, [req.user.id, targetId, status]);
+  const reverseStatus = reverse.rows[0]?.status || null;
+
+  if (reverseStatus === 'pending') {
+    // They requested you; accept their request and also mark your side as accepted.
+    await query(`UPDATE follows SET status='accepted', updated_at=NOW() WHERE follower_id=$1 AND followed_id=$2`, [targetId, req.user.id]);
+    await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at)
+                 VALUES ($1,$2,'accepted',NOW())
+                 ON CONFLICT (follower_id, followed_id) DO UPDATE SET status='accepted', updated_at=NOW()`, [req.user.id, targetId]);
+    emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
+    emitToUsers([req.user.id], { type: 'follow_accepted', user_id: targetId });
+    emitToUsers([req.user.id, targetId], { type: 'chats_changed' });
+    return res.json({ ok: true, status: 'accepted' });
+  }
+
+  const status = reverseStatus === 'accepted' ? 'accepted' : 'pending';
+  await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at)
+               VALUES ($1,$2,$3,NOW())
+               ON CONFLICT (follower_id, followed_id) DO UPDATE SET status=EXCLUDED.status, updated_at=NOW()`, [req.user.id, targetId, status]);
 
   if (status === 'accepted') {
     emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
     emitToUsers([req.user.id], { type: 'follow_accepted', user_id: targetId });
+    emitToUsers([req.user.id, targetId], { type: 'chats_changed' });
   } else {
-    emitToUsers([targetId], { type: 'follow_request', from: followUserSummary(req.user) });
+    emitToUsers([targetId], { type: 'follow_request', from: followUserSummary({
+      id: req.user.id,
+      username: req.user.username,
+      nickname: req.user.nickname,
+      pfp_url: req.user.pfp_url,
+      status_text: req.user.status_text,
+      last_seen: req.user.last_seen,
+      is_deleted: req.user.is_deleted
+    }) });
   }
-  res.json({ status });
+  res.json({ ok: true, status });
 }));
 
 app.post('/api/follows/:id/accept', auth, asyncHandler(async (req, res) => {
   const requesterId = Number(req.params.id);
   if (!requesterId || requesterId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
   const r = await query(`UPDATE follows SET status='accepted', updated_at=NOW()
-                         WHERE follower_id=$1 AND followed_id=$2 AND status='pending' RETURNING id`, [requesterId, req.user.id]);
+                         WHERE follower_id=$1 AND followed_id=$2 AND status='pending' RETURNING follower_id`, [requesterId, req.user.id]);
   if (!r.rowCount) return res.status(404).json({ error: 'Follow request not found.' });
   emitToUsers([requesterId], { type: 'follow_accepted', user_id: req.user.id });
   emitToUsers([req.user.id], { type: 'follow_accepted', user_id: requesterId });
