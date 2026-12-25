@@ -219,6 +219,22 @@ install_packages() {
     err "MariaDB/MySQL installation failed. Please install MariaDB or MySQL and re-run."
     exit 1
   fi
+  # Some partial installs leave clients without server binaries; ensure server binary exists.
+  if [[ -z "$(mysqld_cmd 2>/dev/null || true)" ]]; then
+    warn "MariaDB server binary not found. Attempting to (re)install server packages..."
+    case "$mgr" in
+      apt) run_root apt-get install -y --reinstall mariadb-server mariadb-server-core mariadb-client mariadb-client-core || run_root apt-get install -y mariadb-server mariadb-client || true ;;
+      dnf) run_root dnf install -y mariadb-server mariadb || true ;;
+      yum) run_root yum install -y mariadb-server mariadb || true ;;
+      apk) run_root apk add --no-cache mariadb mariadb-client || true ;;
+      pacman) run_root pacman -Sy --noconfirm mariadb || true ;;
+    esac
+  fi
+  if [[ -z "$(mysqld_cmd 2>/dev/null || true)" ]]; then
+    err "MariaDB/MySQL server binary (mariadbd/mysqld) not found after install."
+    err "On Ubuntu/Debian try: apt-get install --reinstall mariadb-server mariadb-server-core"
+    exit 1
+  fi
   log "Packages ready"
 }
 
@@ -289,17 +305,37 @@ max_connections = 50
 CONF
 
   # Ensure data dir exists and initialized
-  run_root mkdir -p "$data_dir" 2>/dev/null || true
-  if [[ ! -d "$data_dir/mysql" ]] && [[ ! -d "$data_dir/mariadb" ]]; then
+  run_root mkdir -p "$data_dir" "$run_dir" 2>/dev/null || true
+  if [[ ! -d "$data_dir/mysql" ]]; then
     local init_cmd; init_cmd="$(mysql_install_db_cmd)"
     if [[ -n "$init_cmd" ]]; then
       info "Initializing MariaDB data directory..."
-      run_root "$init_cmd" --user=mysql --datadir="$data_dir" >/dev/null 2>&1 || run_root "$init_cmd" --datadir="$data_dir" >/dev/null 2>&1 || true
+      rm -rf "$data_dir"/* 2>/dev/null || true
+      mkdir -p "$data_dir" "$run_dir"
+      if id -u mysql >/dev/null 2>&1; then
+        run_root "$init_cmd" --user=mysql --datadir="$data_dir" --auth-root-authentication-method=normal --skip-test-db >/tmp/netlearn-mysql-init.log 2>&1 \
+          || run_root "$init_cmd" --user=mysql --datadir="$data_dir" --auth-root-authentication-method=normal >/tmp/netlearn-mysql-init.log 2>&1 \
+          || run_root "$init_cmd" --user=mysql --datadir="$data_dir" >/tmp/netlearn-mysql-init.log 2>&1 \
+          || true
+      else
+        run_root "$init_cmd" --datadir="$data_dir" --auth-root-authentication-method=normal --skip-test-db >/tmp/netlearn-mysql-init.log 2>&1 \
+          || run_root "$init_cmd" --datadir="$data_dir" --auth-root-authentication-method=normal >>/tmp/netlearn-mysql-init.log 2>&1 \
+          || run_root "$init_cmd" --datadir="$data_dir" >>/tmp/netlearn-mysql-init.log 2>&1 \
+          || true
+      fi
+      if [[ ! -d "$data_dir/mysql" ]]; then
+        warn "mariadb-install-db may have failed; see /tmp/netlearn-mysql-init.log"
+        tail -n 40 /tmp/netlearn-mysql-init.log 2>/dev/null || true
+      fi
+    else
+      warn "No mariadb-install-db/mysql_install_db found; trying to start with existing data dir."
     fi
   fi
   # ownership
   if id -u mysql >/dev/null 2>&1; then
     run_root chown -R mysql:mysql "$data_dir" "$run_dir" 2>/dev/null || true
+  else
+    run_root chown -R "$(id -u)":"$(id -g)" "$data_dir" "$run_dir" 2>/dev/null || true
   fi
 
   if [[ "$HAS_SYSTEMD" == "true" ]]; then
@@ -318,17 +354,27 @@ CONF
       [[ -n "$oldpid" ]] && kill "$oldpid" 2>/dev/null || true
       rm -f /tmp/netlearn-mysql.pid
     fi
-    # also try to stop via mysqladmin
-    local mclient; mclient="$(mysql_cmd)"
+    # also try to stop via mysqladmin (best effort)
     if have_cmd mysqladmin; then
-      mysqladmin --protocol=socket shutdown >/dev/null 2>&1 || true
+      mysqladmin --protocol=tcp -h 127.0.0.1 -P "$db_port" -uroot shutdown >/dev/null 2>&1 || true
     fi
 
-    # start in background
-    if id -u mysql >/dev/null 2>&1 && [[ "$(id -u)" == "0" ]]; then
-      run_root su -s /bin/sh mysql -c "nohup '$mysqld' --datadir='$data_dir' --port=${db_port} --bind-address=127.0.0.1 --socket='${run_dir}/mysqld.sock' --pid-file='${run_dir}/mysqld.pid' --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/tmp/netlearn-mysql.log 2>&1 & echo \$!" > /tmp/netlearn-mysql.pid 2>/dev/null || true
+    # prepare log/pid
+    rm -f /tmp/netlearn-mysql.log
+    touch /tmp/netlearn-mysql.log /tmp/netlearn-mysql.pid 2>/dev/null || true
+    chmod 666 /tmp/netlearn-mysql.log /tmp/netlearn-mysql.pid 2>/dev/null || true
+
+    # start in background. Run as root when possible (common in proot/containers); pass --user=mysql only when started as root and mysql user exists.
+    if [[ "$(id -u)" == "0" ]]; then
+      if id -u mysql >/dev/null 2>&1; then
+        nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket="${run_dir}/mysqld.sock" --pid-file="${run_dir}/mysqld.pid" --user=mysql --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >>/tmp/netlearn-mysql.log 2>&1 &
+      else
+        nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket="${run_dir}/mysqld.sock" --pid-file="${run_dir}/mysqld.pid" --user=root --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >>/tmp/netlearn-mysql.log 2>&1 &
+      fi
+      echo $! > /tmp/netlearn-mysql.pid
     else
-      nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket='${run_dir}/mysqld.sock' --pid-file='${run_dir}/mysqld.pid' --user=root --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/tmp/netlearn-mysql.log 2>&1 & echo $! > /tmp/netlearn-mysql.pid
+      nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket="${run_dir}/mysqld.sock" --pid-file="${run_dir}/mysqld.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >>/tmp/netlearn-mysql.log 2>&1 &
+      echo $! > /tmp/netlearn-mysql.pid
     fi
   fi
 
@@ -340,8 +386,10 @@ CONF
     fi
     sleep 1
   done
-  warn "MariaDB/MySQL did not confirm readiness on port ${db_port}. Continuing (it may still be starting)..."
-  warn "Check /tmp/netlearn-mysql.log if connection fails."
+  warn "MariaDB/MySQL did not confirm readiness on port ${db_port}."
+  warn "Last MariaDB log lines:"
+  tail -n 40 /tmp/netlearn-mysql.log 2>/dev/null || true
+  return 1
 }
 
 mysql_is_ready() {
@@ -372,8 +420,8 @@ mysql_exec_root() {
     "$client" --socket="$sock" -uroot "$@"
     return $?
   fi
-  # Fallback: plain root
-  "$client" -uroot "$@"
+  # Last attempt: tcp (will show real error)
+  "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot "$@"
 }
 
 create_db_and_user() {
@@ -381,6 +429,22 @@ create_db_and_user() {
   step "Configuring database"
   local esc_pass
   esc_pass="${db_password//\'/\'\'}"
+
+  # If root TCP access is unavailable but local socket root is, make TCP root usable for installer.
+  local client sock
+  client="$(mysql_cmd)"
+  sock="$(db_socket)"
+  if ! "$client" --protocol=tcp -h 127.0.0.1 -P "$db_port" -uroot -e "SELECT 1" >/dev/null 2>&1; then
+    if [[ -n "$sock" ]] && "$client" --socket="$sock" -uroot -e "SELECT 1" >/dev/null 2>&1; then
+      "$client" --socket="$sock" -uroot <<SQL >/dev/null 2>&1 || true
+CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED VIA mysql_native_password USING PASSWORD('');
+ALTER USER 'root'@'127.0.0.1' IDENTIFIED VIA mysql_native_password USING PASSWORD('');
+GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;
+FLUSH PRIVILEGES;
+SQL
+    fi
+  fi
+
   mysql_exec_root "$db_port" <<SQL
 CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
 CREATE USER IF NOT EXISTS '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${esc_pass}';
@@ -611,7 +675,7 @@ do_install() {
   app_port="$(echo "$ports" | awk '{print $1}')"
   db_port="$(echo "$ports" | awk '{print $2}')"
 
-  start_mysql "$db_port"
+  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
 
   local db_password
   db_password="$(read_env_value DB_PASSWORD "$APP_DIR/.env")"
@@ -668,7 +732,7 @@ do_update() {
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
   [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
 
-  start_mysql "$db_port"
+  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
   create_db_and_user "$db_port" "$db_password"
   write_env_file "$app_port" "$db_port" "$db_password" "$secret"
   install_node_deps
@@ -694,7 +758,7 @@ do_reinstall() {
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
   [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
 
-  start_mysql "$db_port"
+  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
   create_db_and_user "$db_port" "$db_password"
   write_env_file "$app_port" "$db_port" "$db_password" "$secret"
   install_node_deps
@@ -739,7 +803,7 @@ do_fix() {
   mkdir -p "$APP_DIR/public/uploads"
   chmod 755 "$APP_DIR/public/uploads" 2>/dev/null || true
 
-  start_mysql "$db_port"
+  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
   create_db_and_user "$db_port" "$db_password"
   write_env_file "$app_port" "$db_port" "$db_password" "$secret"
 
@@ -784,7 +848,7 @@ do_factory_reset() {
   fi
   stop_app_process || true
 
-  start_mysql "$db_port"
+  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
 
   info "Resetting database..."
   mysql_exec_root "$db_port" <<SQL || true
