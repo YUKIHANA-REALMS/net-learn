@@ -15,6 +15,8 @@ REDIS_DATA_DIR="$DATA_DIR/redis"
 REDIS_CONF="$DATA_DIR/redis-netlearn.conf"
 REDIS_PID="$DATA_DIR/redis-netlearn.pid"
 REDIS_LOG="$APP_DIR/logs/redis.log"
+CLOUDFLARED_PID="$DATA_DIR/cloudflared.pid"
+CLOUDFLARED_LOG="$APP_DIR/logs/cloudflared.log"
 
 # ---------- colors / ui ----------
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
@@ -112,6 +114,7 @@ port_in_use() {
     python3 - "$port" <<'PY' >/dev/null 2>&1 && return 0 || return 1
 import socket, sys
 s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 try:
     s.bind(('127.0.0.1', int(sys.argv[1])))
 except OSError:
@@ -310,10 +313,21 @@ CONF
 }
 
 write_env_file() {
-  local app_port="$1" redis_port="$2" keep_secret="${3:-}"
+  local app_port redis_port keep_secret="${3:-}"
+  app_port="$(sanitize_port "${1:-}")"
+  redis_port="$(sanitize_port "${2:-}")"
+  [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
+  [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
+  if [[ "$redis_port" == "$app_port" ]]; then
+    redis_port="$(find_free_port "$((app_port+1))")"
+  fi
+
   local env_file="$APP_DIR/.env"
   local secret="$keep_secret"
   [[ -z "$secret" ]] && secret="$(read_env_value SESSION_SECRET "$env_file")"
+  [[ -z "$secret" ]] && secret="$(random_secret)"
+  # Strip any line breaks / carriage returns from the secret.
+  secret="$(printf '%s' "$secret" | tr -d '\r\n')"
   [[ -z "$secret" ]] && secret="$(random_secret)"
 
   if [[ -f "$env_file" ]]; then
@@ -413,6 +427,57 @@ SERVICE
   log "systemd service '${SERVICE_NAME}' installed and started"
 }
 
+stop_cloudflared() {
+  local pidfiles=("$CLOUDFLARED_PID" "/var/run/cloudflared.pid")
+  local f pid
+  for f in "${pidfiles[@]}"; do
+    [[ -f "$f" ]] || continue
+    pid="$(cat "$f" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    fi
+    rm -f "$f" 2>/dev/null || true
+  done
+}
+
+# In proot/docker there is no systemd, so a SysV cloudflared service may not
+# survive. Restart the tunnel directly using the token/config written by
+# `cloudflared service install <token>`.
+start_cloudflared() {
+  have_cmd cloudflared || return 0
+  if [[ "$HAS_SYSTEMD" == "true" ]] && is_root && have_cmd systemctl && [[ -f /etc/systemd/system/cloudflared.service ]]; then
+    run_root systemctl restart cloudflared >/dev/null 2>&1 || warn "Could not restart cloudflared systemd service."
+    return 0
+  fi
+  local token_file="/etc/cloudflared/token" cfg="/etc/cloudflared/config.yml"
+  if [[ ! -f "$token_file" && ! -f "$cfg" && ! -f /etc/init.d/cloudflared ]]; then
+    return 0
+  fi
+  stop_cloudflared
+  if [[ -f /etc/init.d/cloudflared ]]; then
+    /etc/init.d/cloudflared stop >/dev/null 2>&1 || true
+  fi
+  mkdir -p "$APP_DIR/logs"
+  local cmd=(cloudflared --pidfile "$CLOUDFLARED_PID" --no-autoupdate)
+  if [[ -f "$token_file" ]]; then
+    cmd+=(tunnel run --token-file "$token_file")
+  elif [[ -f "$cfg" ]]; then
+    cmd+=(tunnel run --config "$cfg")
+  else
+    return 0
+  fi
+  nohup "${cmd[@]}" >>"$CLOUDFLARED_LOG" 2>&1 &
+  echo $! > "$CLOUDFLARED_PID"
+  sleep 2
+  if kill -0 "$(cat "$CLOUDFLARED_PID" 2>/dev/null)" 2>/dev/null; then
+    log "Cloudflare Tunnel started (pid $(cat "$CLOUDFLARED_PID"))"
+  else
+    warn "Cloudflare Tunnel did not stay running. Check ${CLOUDFLARED_LOG}"
+    tail -n 10 "$CLOUDFLARED_LOG" 2>/dev/null || true
+  fi
+}
+
 start_app() {
   step "Starting NetLearn app"
   if [[ "$HAS_SYSTEMD" == "true" ]] && is_root; then
@@ -454,7 +519,9 @@ health_check() {
 }
 
 print_summary() {
-  local app_port="$1" redis_port="$2"
+  local app_port redis_port
+  app_port="$(sanitize_port "${1:-}")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
+  redis_port="$(sanitize_port "${2:-}")"; [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
   [[ -z "$ip" ]] && ip="YOUR_SERVER_IP"
@@ -524,17 +591,19 @@ do_install() {
   info "Package manager: ${mgr}"
   install_packages "$mgr"
 
+  stop_app_process
   local ports app_port redis_port
   ports="$(resolve_ports)"
-  app_port="$(echo "$ports" | awk '{print $1}')"
-  redis_port="$(echo "$ports" | awk '{print $2}')"
+  app_port="$(echo "$ports" | awk '{print $1}' | tr -cd '0-9')"
+  redis_port="$(echo "$ports" | awk '{print $2}' | tr -cd '0-9')"
 
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
   write_env_file "$app_port" "$redis_port"
   install_node_deps || exit 1
   open_firewall "$app_port"
   start_app || exit 1
-  health_check "$app_port" || true
+  health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
+  start_cloudflared || true
   print_summary "$app_port" "$redis_port"
 }
 
@@ -568,10 +637,11 @@ do_update() {
   git fetch --all --prune
   git pull --ff-only origin "$branch" 2>/dev/null || git pull origin "$branch" || warn "Git pull had issues; continuing with local files."
 
+  stop_app_process
   local ports app_port redis_port secret
   ports="$(resolve_ports)"
-  app_port="$(echo "$ports" | awk '{print $1}')"
-  redis_port="$(echo "$ports" | awk '{print $2}')"
+  app_port="$(echo "$ports" | awk '{print $1}' | tr -cd '0-9')"
+  redis_port="$(echo "$ports" | awk '{print $2}' | tr -cd '0-9')"
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
 
   install_packages "$mgr"
@@ -579,7 +649,8 @@ do_update() {
   write_env_file "$app_port" "$redis_port" "$secret"
   install_node_deps || exit 1
   start_app || exit 1
-  health_check "$app_port" || true
+  health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
+  start_cloudflared || true
   print_summary "$app_port" "$redis_port"
 }
 
@@ -592,10 +663,11 @@ do_reinstall() {
   local mgr; mgr="$(detect_pkg_mgr)"
   install_packages "$mgr"
 
+  stop_app_process
   local ports app_port redis_port secret
   ports="$(resolve_ports)"
-  app_port="$(echo "$ports" | awk '{print $1}')"
-  redis_port="$(echo "$ports" | awk '{print $2}')"
+  app_port="$(echo "$ports" | awk '{print $1}' | tr -cd '0-9')"
+  redis_port="$(echo "$ports" | awk '{print $2}' | tr -cd '0-9')"
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
 
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
@@ -603,7 +675,8 @@ do_reinstall() {
   install_node_deps || exit 1
   open_firewall "$app_port"
   start_app || exit 1
-  health_check "$app_port" || true
+  health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
+  start_cloudflared || true
   print_summary "$app_port" "$redis_port"
 }
 
@@ -631,6 +704,8 @@ do_fix() {
   [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
   secret="$(read_env_value SESSION_SECRET "$env_file")"
 
+  stop_app_process
+
   if port_in_use "$app_port" && { ! have_cmd curl || ! curl -fsS "http://127.0.0.1:${app_port}/api/health" >/dev/null 2>&1; }; then
     warn "Port ${app_port} is busy and not NetLearn. Picking a free port..."
     app_port="$(find_free_port "$((app_port+1))")"
@@ -644,7 +719,8 @@ do_fix() {
   write_env_file "$app_port" "$redis_port" "$secret"
   install_node_deps || exit 1
   start_app || exit 1
-  health_check "$app_port" || true
+  health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
+  start_cloudflared || true
   print_summary "$app_port" "$redis_port"
 }
 
@@ -686,7 +762,8 @@ do_factory_reset() {
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
   install_node_deps || exit 1
   start_app || exit 1
-  health_check "$app_port" || true
+  health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
+  start_cloudflared || true
   print_summary "$app_port" "$redis_port"
   log "Factory reset complete. Fresh install state is ready."
 }
@@ -705,6 +782,7 @@ do_delete() {
   fi
 
   stop_app_process || true
+  stop_cloudflared || true
 
   local redis_port
   redis_port="$(read_redis_port "$APP_DIR/.env")"
@@ -766,6 +844,19 @@ show_status() {
     printf "  %-18s %s\n" "Health:" "${GREEN}OK${RESET}"
   else
     printf "  %-18s %s\n" "Health:" "${YELLOW}not responding${RESET}"
+  fi
+  if have_cmd cloudflared; then
+    local cf_pid=""
+    [[ -f "$CLOUDFLARED_PID" ]] && cf_pid="$(cat "$CLOUDFLARED_PID" 2>/dev/null || true)"
+    if [[ -n "$cf_pid" ]] && kill -0 "$cf_pid" 2>/dev/null; then
+      printf "  %-18s %s\n" "Tunnel:" "${GREEN}running (pid ${cf_pid})${RESET}"
+    elif ! is_root; then
+      printf "  %-18s %s\n" "Tunnel:" "${YELLOW}not running${RESET}"
+    elif [[ -f /var/run/cloudflared.pid ]] && kill -0 "$(cat /var/run/cloudflared.pid 2>/dev/null)" 2>/dev/null; then
+      printf "  %-18s %s\n" "Tunnel:" "${GREEN}running (SysV pid $(cat /var/run/cloudflared.pid))${RESET}"
+    else
+      printf "  %-18s %s\n" "Tunnel:" "${YELLOW}not running${RESET}"
+    fi
   fi
   if [[ "$HAS_SYSTEMD" == "true" ]] && is_root && have_cmd systemctl; then
     printf "  %-18s %s\n" "Service:" "$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo 'unknown')"

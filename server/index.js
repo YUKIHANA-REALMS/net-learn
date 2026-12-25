@@ -18,7 +18,13 @@ const app = express();
 const server = http.createServer(app);
 const wss = new WebSocket.Server({ noServer: true });
 
-const PORT = Number(process.env.PORT || 8000);
+function safePort(raw, fallback) {
+  const digits = String(raw ?? '').match(/\d+/g);
+  if (!digits) return fallback;
+  const port = Number(digits.join(''));
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : fallback;
+}
+const PORT = safePort(process.env.PORT, 8000);
 const ROOT = path.join(__dirname, '..');
 const PUBLIC = path.join(ROOT, 'public');
 const UPLOADS = path.join(PUBLIC, 'uploads');

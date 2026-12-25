@@ -78,6 +78,8 @@ http://127.0.0.1:8000
 
 (or whichever app port `install.sh` selected). WebSockets are served on the same port (`/ws`).
 
+In proot/no-systemd environments, `cloudflared service install <token>` installs a SysV script that may not stay running. `install.sh` detects `/etc/cloudflared/token` (or `/etc/cloudflared/config.yml`) and restarts the tunnel in background mode after the app is healthy. If the browser shows `502 Bad Gateway`, run `bash install.sh status` to confirm the app's health/port and check `logs/cloudflared.log`; make sure your tunnel's public hostname is routed to that same app port.
+
 ## Notes
 
 - App port default: `8000` (auto-fallback if busy)

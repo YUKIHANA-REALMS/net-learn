@@ -6,8 +6,14 @@ const Redis = require('ioredis');
 
 const ROOT = path.join(__dirname, '..');
 const DB_PATH = path.resolve(ROOT, process.env.DB_PATH || 'data/netlearn.sqlite');
-const REDIS_HOST = process.env.REDIS_HOST || process.env.DB_HOST || '127.0.0.1';
-const REDIS_PORT = Number(process.env.REDIS_PORT || process.env.DB_PORT || 8001);
+const REDIS_HOST = (process.env.REDIS_HOST || process.env.DB_HOST || '127.0.0.1').trim();
+const REDIS_PORT = (() => {
+  const raw = String(process.env.REDIS_PORT || process.env.DB_PORT || '');
+  const digits = raw.match(/\d+/g);
+  if (!digits) return 8001;
+  const port = Number(digits.join(''));
+  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8001;
+})();
 
 const INSTANCE_ID = crypto.randomBytes(8).toString('hex');
 const EVENT_CHANNEL = 'netlearn:events';
