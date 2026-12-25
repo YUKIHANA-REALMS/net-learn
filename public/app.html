@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=19" />
+  <link rel="stylesheet" href="/css/app.css?v=20" />
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
@@ -168,64 +168,24 @@
       </div>
     </main>
 
-    <!-- Home view -->
+    <!-- Home view: learning games & beginner notes only -->
     <section class="view-panel hidden" id="homeView" data-view-panel="home">
-      <div class="view-header">
+      <div class="view-header home-header">
         <div>
-          <p class="view-eyebrow">Welcome to NetLearn</p>
-          <h2 class="view-title">Home</h2>
-          <p class="view-sub">Find people, start chats, and keep learning together.</p>
-        </div>
-      </div>
-      <div class="home-grid">
-        <div class="home-card">
-          <div class="home-card-icon">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
-          </div>
-          <h3>Find people</h3>
-          <p>Search by username or nickname and send a follow request.</p>
-          <button class="btn btn-white btn-small" id="homeFindPeopleBtn">Search people</button>
-        </div>
-        <div class="home-card">
-          <div class="home-card-icon">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
-          </div>
-          <h3>Start a chat</h3>
-          <p>Message someone you follow, or create a group for your team.</p>
-          <div class="home-card-actions">
-            <button class="btn btn-white btn-small" id="homeNewDmBtn">New DM</button>
-            <button class="btn btn-ghost-dark btn-small" id="homeNewGroupBtn">New group</button>
-          </div>
-        </div>
-        <div class="home-card">
-          <div class="home-card-icon">
-            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>
-          </div>
-          <h3>Notifications</h3>
-          <p>See follow requests and accept people who want to connect.</p>
-          <button class="btn btn-ghost-dark btn-small" id="homeNotificationsBtn">Open notifications</button>
+          <p class="view-eyebrow">NetLearn Playground</p>
+          <h2 class="view-title">Learn to code by playing</h2>
+          <p class="view-sub">Zero coding knowledge needed. Write real code, build pages, fix bugs, and watch live input &amp; output examples.</p>
         </div>
       </div>
       <div class="home-panel games-panel">
         <div class="home-panel-head">
           <div>
-            <h3>Learning games</h3>
-            <p class="muted small games-sub">Learn to code with quick, beginner-friendly challenges.</p>
+            <h3>Learning games &amp; easy notes</h3>
+            <p class="muted small games-sub">Pick a language to play a hands-on game or read simple notes with live examples.</p>
           </div>
-          <span class="games-badge">4 games</span>
+          <span class="games-badge">4 languages</span>
         </div>
         <div class="games-grid" id="gamesGrid"></div>
-      </div>
-      <div class="home-panel">
-        <div class="home-panel-head">
-          <h3>Quick start</h3>
-          <span class="muted small">Beginner friendly</span>
-        </div>
-        <div class="quick-steps">
-          <div class="quick-step"><span class="quick-step-num">1</span><div><strong>Create your profile</strong><p>Add a photo and bio so people recognize you.</p></div></div>
-          <div class="quick-step"><span class="quick-step-num">2</span><div><strong>Find a friend</strong><p>Use search to find someone by username.</p></div></div>
-          <div class="quick-step"><span class="quick-step-num">3</span><div><strong>Follow and chat</strong><p>After they accept, you can send messages instantly.</p></div></div>
-        </div>
       </div>
     </section>
 
@@ -532,7 +492,7 @@
     </div>
   </div>
 
-  <script src="/js/games.js?v=1"></script>
+  <script src="/js/games.js?v=4"></script>
   <script src="/js/app.js?v=18"></script>
 </body>
 </html>
