@@ -100,5 +100,6 @@ In proot/no-systemd environments, `cloudflared service install <token>` installs
 
 ## Notes
 
-- The production runtime has no Node.js dependency; Node is only used by development test scripts.
+- No Node.js or npm is used anywhere: the server is a single Rust binary and the frontend is static HTML/CSS/JS.
+- Updating through `install.sh` reloads the freshly pulled installer so old Node.js update logic can never run again.
 - For production, run behind HTTPS (Cloudflare Tunnel is fine).

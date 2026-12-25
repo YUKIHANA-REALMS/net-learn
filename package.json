@@ -1,9 +1,0 @@
-{
-  "name": "netlearn",
-  "version": "2.0.0",
-  "private": true,
-  "description": "NetLearn - coding learning platform with real-time chat (Rust + SQLite + Redis)",
-  "scripts": {
-    "start": "./bin/netlearn-server"
-  }
-}

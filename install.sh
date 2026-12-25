@@ -669,6 +669,14 @@ do_update() {
   git fetch --all --prune
   git pull --ff-only origin "$branch" 2>/dev/null || git pull origin "$branch" || warn "Git pull had issues; continuing with local files."
 
+  # Bash keeps executing the script it loaded at startup, so after a git pull the
+  # running process may still contain logic from the previous version (for example
+  # an old Node.js install flow). Hand off to the freshly pulled Rust installer.
+  if [[ -f "$APP_DIR/install.sh" ]]; then
+    info "Reloading updated installer..."
+    exec bash "$APP_DIR/install.sh" reinstall
+  fi
+
   stop_app_process
   local ports app_port redis_port secret
   ports="$(resolve_ports)"
