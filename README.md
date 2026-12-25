@@ -101,5 +101,5 @@ In proot/no-systemd environments, `cloudflared service install <token>` installs
 ## Notes
 
 - No Node.js or npm is used anywhere: the server is a single Rust binary and the frontend is static HTML/CSS/JS.
-- Updating through `install.sh` reloads the freshly pulled installer so old Node.js update logic can never run again.
+- Updating through `install.sh` syncs tracked files to `origin/<branch>` (preserving `.env` and SQLite data), removes stale Node.js artifacts, and re-executes the freshly pulled installer so old update logic can never run again.
 - For production, run behind HTTPS (Cloudflare Tunnel is fine).

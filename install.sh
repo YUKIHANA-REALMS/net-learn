@@ -667,9 +667,23 @@ do_update() {
   branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo main)"
   info "Pulling latest code (${branch})..."
   git fetch --all --prune
-  git pull --ff-only origin "$branch" 2>/dev/null || git pull origin "$branch" || warn "Git pull had issues; continuing with local files."
+  if ! git rev-parse --verify --quiet "origin/${branch}" >/dev/null; then
+    err "Branch origin/${branch} not found after fetch."
+    return 1
+  fi
 
-  # Bash keeps executing the script it loaded at startup, so after a git pull the
+  # Sync tracked files to upstream. Git-ignored files (.env, data/, logs/,
+  # bin/netlearn-server) are untouched, so accounts, messages and settings stay.
+  # A plain "git pull" can abort when an old install has local edits to files
+  # that upstream deleted (for example package-lock.json from the Node.js era).
+  info "Syncing code to origin/${branch} (settings and SQLite data are preserved)..."
+  git reset --hard "origin/${branch}" >/dev/null || {
+    err "Could not sync tracked files to origin/${branch}."
+    return 1
+  }
+  rm -rf "$APP_DIR/node_modules" "$APP_DIR/package-lock.json" "$APP_DIR/package.json" "$APP_DIR/server"
+
+  # Bash keeps executing the script it loaded at startup, so after syncing the
   # running process may still contain logic from the previous version (for example
   # an old Node.js install flow). Hand off to the freshly pulled Rust installer.
   if [[ -f "$APP_DIR/install.sh" ]]; then
