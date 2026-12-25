@@ -150,11 +150,11 @@ read_env_value() {
   printf '%s' "${val%%$'\n'*}"
 }
 
-# Return a safe integer port, or nothing if the value is invalid.
+# Return a safe non-privileged port, or nothing if the value is invalid.
 sanitize_port() {
   local raw="${1:-}" clean
   clean="$(printf '%s' "$raw" | tr -cd '0-9')"
-  if [[ "$clean" =~ ^[0-9]+$ ]] && (( clean >= 1 && clean <= 65535 )); then
+  if [[ "$clean" =~ ^[0-9]+$ ]] && (( clean >= 1024 && clean <= 65535 )); then
     echo "$clean"
   fi
 }
@@ -258,7 +258,7 @@ stop_redis() {
 start_redis() {
   local port; port="$(sanitize_port "${1:-}")"
   if [[ -z "$port" ]]; then
-    err "Invalid Redis port in .env (got '${1:-}'). Set REDIS_PORT to a number between 1 and 65535."
+    err "Invalid Redis port in .env (got '${1:-}'). Set REDIS_PORT to a number between 1024 and 65535."
     return 1
   fi
   step "Configuring and starting Redis on port ${port}"

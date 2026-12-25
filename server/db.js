@@ -12,7 +12,7 @@ const REDIS_PORT = (() => {
   const digits = raw.match(/\d+/g);
   if (!digits) return 8001;
   const port = Number(digits.join(''));
-  return Number.isInteger(port) && port > 0 && port < 65536 ? port : 8001;
+  return Number.isInteger(port) && port >= 1024 && port < 65536 ? port : 8001;
 })();
 
 const INSTANCE_ID = crypto.randomBytes(8).toString('hex');
