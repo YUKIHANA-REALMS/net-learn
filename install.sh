@@ -100,7 +100,8 @@ detect_pkg_mgr() {
 }
 
 port_in_use() {
-  local port="$1"
+  local port; port="$(sanitize_port "${1:-}")"
+  [[ -n "$port" ]] || return 1
   if have_cmd ss; then
     ss -ltnH 2>/dev/null | awk '{print $4}' | grep -Eq "(^|:)${port}$" && return 0
   fi
@@ -139,9 +140,36 @@ random_secret() {
 }
 
 read_env_value() {
-  local key="$1" file="$2"
+  local key="$1" file="$2" val
   [[ -f "$file" ]] || return 0
-  grep -E "^${key}=" "$file" | tail -n1 | cut -d= -f2- || true
+  val="$(grep -E "^${key}=" "$file" | tail -n1 | cut -d= -f2- | tr -d '\r' || true)"
+  # Only return the first line; ignore stray newlines/garbage from old or edited .env files.
+  printf '%s' "${val%%$'\n'*}"
+}
+
+# Return a safe integer port, or nothing if the value is invalid.
+sanitize_port() {
+  local raw="${1:-}" clean
+  clean="$(printf '%s' "$raw" | tr -cd '0-9')"
+  if [[ "$clean" =~ ^[0-9]+$ ]] && (( clean >= 1 && clean <= 65535 )); then
+    echo "$clean"
+  fi
+}
+
+read_env_port() {
+  local key="$1" file="$2"
+  sanitize_port "$(read_env_value "$key" "$file")"
+}
+
+# REDIS_PORT takes priority. DB_PORT is only a Redis alias in SQLite+Redis .env
+# files (no DB_NAME); in old MySQL .env files DB_PORT was the MySQL port.
+read_redis_port() {
+  local env_file="$1" p
+  p="$(read_env_port REDIS_PORT "$env_file")"
+  [[ -n "$p" ]] && { echo "$p"; return 0; }
+  if [[ -z "$(read_env_value DB_NAME "$env_file")" ]]; then
+    read_env_port DB_PORT "$env_file"
+  fi
 }
 
 ensure_node() {
@@ -225,7 +253,11 @@ stop_redis() {
 }
 
 start_redis() {
-  local port="$1"
+  local port; port="$(sanitize_port "${1:-}")"
+  if [[ -z "$port" ]]; then
+    err "Invalid Redis port in .env (got '${1:-}'). Set REDIS_PORT to a number between 1 and 65535."
+    return 1
+  fi
   step "Configuring and starting Redis on port ${port}"
 
   mkdir -p "$DATA_DIR" "$REDIS_DATA_DIR" "$APP_DIR/logs"
@@ -450,17 +482,18 @@ print_summary() {
 }
 
 resolve_ports() {
-  local requested_app="${1:-}" requested_redis="${2:-}"
+  local requested_app requested_redis
+  requested_app="$(sanitize_port "${1:-}")"
+  requested_redis="$(sanitize_port "${2:-}")"
   local env_file="$APP_DIR/.env"
   local app_port redis_port cur_port
 
-  app_port="${requested_app:-$(read_env_value PORT "$env_file")}"
-  redis_port="${requested_redis:-$(read_env_value REDIS_PORT "$env_file")}"
-  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$env_file")"
+  app_port="${requested_app:-$(read_env_port PORT "$env_file")}"
+  redis_port="${requested_redis:-$(read_redis_port "$env_file")}"
   [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
   [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
 
-  cur_port="$(read_env_value PORT "$env_file")"
+  cur_port="$(read_env_port PORT "$env_file")"
   if [[ -n "$cur_port" ]] && [[ "$app_port" == "$cur_port" ]]; then
     if port_in_use "$app_port" && { ! have_cmd curl || ! curl -fsS "http://127.0.0.1:${app_port}/api/health" >/dev/null 2>&1; }; then
       warn "Configured app port ${app_port} is taken by another process; choosing a free port."
@@ -593,9 +626,8 @@ do_fix() {
   fi
 
   local app_port redis_port secret
-  app_port="$(read_env_value PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  redis_port="$(read_env_value REDIS_PORT "$env_file")"
-  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$env_file")"
+  app_port="$(read_env_port PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
+  redis_port="$(read_redis_port "$env_file")"
   [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
   secret="$(read_env_value SESSION_SECRET "$env_file")"
 
@@ -633,8 +665,8 @@ do_factory_reset() {
 
   local env_file="$APP_DIR/.env"
   local app_port redis_port
-  app_port="$(read_env_value PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  redis_port="$(read_env_value REDIS_PORT "$env_file")"; [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
+  app_port="$(read_env_port PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
+  redis_port="$(read_redis_port "$env_file")"; [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
 
   info "Stopping app..."
   stop_app_process || true
@@ -675,8 +707,7 @@ do_delete() {
   stop_app_process || true
 
   local redis_port
-  redis_port="$(read_env_value REDIS_PORT "$APP_DIR/.env")"
-  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$APP_DIR/.env")"
+  redis_port="$(read_redis_port "$APP_DIR/.env")"
   [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
   stop_redis "$redis_port"
 
@@ -707,9 +738,8 @@ show_status() {
   detect_env
   local env_file="$APP_DIR/.env"
   local app_port redis_port
-  app_port="$(read_env_value PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  redis_port="$(read_env_value REDIS_PORT "$env_file")"
-  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$env_file")"
+  app_port="$(read_env_port PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
+  redis_port="$(read_redis_port "$env_file")"
   [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
 
   printf '%s\n' "${BOLD}  Environment${RESET}"
