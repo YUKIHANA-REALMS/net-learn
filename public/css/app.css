@@ -955,3 +955,30 @@ body.theme-light .lab-stage { background: repeating-conic-gradient(#f0f0f0 0% 25
   .notifs-list .notif-row { flex-wrap: wrap; }
   .notifs-list .notif-actions { width: 100%; justify-content: flex-start; }
 }
+
+/* ---------- Chat empty state friend list ---------- */
+.empty-state.has-friends { max-width: 560px; width: 100%; padding: 28px 16px; }
+.empty-friends { margin-top: 18px; text-align: left; width: 100%; }
+.empty-friends-head {
+  display: flex; align-items: center; justify-content: space-between;
+  margin-bottom: 10px; padding: 0 4px; font-size: 13px; font-weight: 700;
+}
+.empty-friends-empty {
+  padding: 16px 14px; text-align: center; font-size: 13px; color: var(--muted);
+  border: 1px dashed var(--border); border-radius: 12px;
+}
+.empty-friend-row {
+  display: flex; align-items: center; gap: 12px; padding: 10px 10px;
+  border: 1px solid var(--border); border-radius: 14px; background: var(--bg-elev);
+  margin-bottom: 8px; cursor: pointer;
+}
+.empty-friend-row:hover { background: var(--bg-hover); }
+.empty-friend-row .avatar.small { width: 40px; height: 40px; border-radius: 13px; font-size: 14px; }
+.empty-friend-info { min-width: 0; flex: 1; }
+.empty-friend-info strong { display: block; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty-friend-info span { display: block; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty-friend-row .btn { flex: 0 0 auto; }
+@media (max-width: 600px) {
+  .empty-state.has-friends { padding: 20px 8px; }
+  .empty-friend-row { padding: 9px 8px; gap: 10px; }
+}

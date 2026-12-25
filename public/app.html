@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=21" />
+  <link rel="stylesheet" href="/css/app.css?v=22" />
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
@@ -105,7 +105,8 @@
         <div class="empty-state" id="emptyState">
           <div class="empty-icon">&lt;/&gt;</div>
           <h2>Welcome to your NetLearn space</h2>
-          <p>Start a DM or create a group from the sidebar. Your messages are real-time and private to your chats.</p>
+          <p class="muted" id="emptyStateSub">Pick a friend to message, or start a new chat from the sidebar.</p>
+          <div class="empty-friends" id="emptyFriendsList"></div>
         </div>
       </div>
 
@@ -528,6 +529,6 @@
   </div>
 
   <script src="/js/games.js?v=4"></script>
-  <script src="/js/app.js?v=19"></script>
+  <script src="/js/app.js?v=20"></script>
 </body>
 </html>

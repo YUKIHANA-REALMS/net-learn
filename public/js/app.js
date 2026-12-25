@@ -33,6 +33,7 @@
   const groupList = $('groupList');
   const messagesEl = $('messages');
   const emptyState = $('emptyState');
+  const emptyFriendsList = $('emptyFriendsList');
   const chatTitle = $('chatTitle');
   const chatSubtitle = $('chatSubtitle');
   const chatHeaderAvatar = $('chatHeaderAvatar');
@@ -274,6 +275,7 @@
       const data = await api('/api/friends');
       state.friends = (data.friends || []).map(f => ({ ...f, online: !!f.online }));
       renderFriends();
+      if (!state.activeChatId) renderEmptyFriends();
     } catch (e) {
       console.error('loadFriends failed', e);
     }
@@ -298,6 +300,50 @@
           <button type="button" class="btn btn-white btn-small" data-friend-message="${friend.id}">Message</button>
         </div>
       </div>`;
+  }
+
+  function renderEmptyFriends() {
+    if (!emptyFriendsList) return;
+    const list = (state.friends || []).slice().sort((a, b) => {
+      if (!!a.online !== !!b.online) return a.online ? -1 : 1;
+      const an = (a.nickname || a.username || '').toLowerCase();
+      const bn = (b.nickname || b.username || '').toLowerCase();
+      return an.localeCompare(bn);
+    });
+    if (!list.length) {
+      emptyState?.classList.remove('has-friends');
+      emptyFriendsList.innerHTML = '<div class="empty-friends-empty">No friends yet. Follow people and accept requests to start chatting.</div>';
+      return;
+    }
+    emptyState?.classList.add('has-friends');
+    emptyFriendsList.innerHTML = `
+      <div class="empty-friends-head"><span>Your friends</span><span class="muted small">${list.length}</span></div>
+      ${list.map(f => {
+        const name = f.nickname || f.username || 'User';
+        const online = !!f.online;
+        const status = online ? 'Online' : formatLastSeen(state.presence.get(Number(f.id)) || f.last_seen);
+        return `
+          <div class="empty-friend-row" data-empty-friend="${f.id}">
+            <div class="avatar-wrap">${avatarHtml(f.pfp_url, name, 'avatar small')}${online ? '<span class="online-dot"></span>' : ''}</div>
+            <div class="empty-friend-info">
+              <strong>${escapeHtml(name)}</strong>
+              <span>@${escapeHtml(f.username || '')} • ${escapeHtml(status)}</span>
+            </div>
+            <button type="button" class="btn btn-white btn-small" data-empty-message="${f.id}">Message</button>
+          </div>`;
+      }).join('')}`;
+    emptyFriendsList.querySelectorAll('[data-empty-friend]').forEach(el => {
+      el.addEventListener('click', (e) => {
+        if (e.target.closest('[data-empty-message]')) return;
+        openProfilePopup(Number(el.dataset.emptyFriend));
+      });
+    });
+    emptyFriendsList.querySelectorAll('[data-empty-message]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        startDmWith(Number(btn.dataset.emptyMessage));
+      });
+    });
   }
 
   function renderFriends() {
@@ -374,6 +420,7 @@
     messagesEl.innerHTML = '';
     messagesEl.appendChild(emptyState);
     emptyState.style.display = 'block';
+    renderEmptyFriends();
     updateReplyPreview();
     applyChatTheme();
   }
