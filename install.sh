@@ -142,12 +142,18 @@ random_secret() {
   tr -dc 'a-f0-9' </dev/urandom 2>/dev/null | head -c 48
 }
 
+strip_ansi() {
+  printf '%s' "${1:-}" | sed -E $'s/\x1b\\[[0-9;?]*[ -/]*[@-~]//g; s/\x1b\\([A-Za-z0-9]//g'
+}
+
 read_env_value() {
   local key="$1" file="$2" val
   [[ -f "$file" ]] || return 0
   val="$(grep -E "^${key}=" "$file" | tail -n1 | cut -d= -f2- | tr -d '\r' || true)"
-  # Only return the first line; ignore stray newlines/garbage from old or edited .env files.
-  printf '%s' "${val%%$'\n'*}"
+  # Only return the first line; ignore stray newlines and ANSI color codes from
+  # older .env files that captured colorized installer output.
+  val="${val%%$'\n'*}"
+  strip_ansi "$val"
 }
 
 # Return a safe non-privileged port, or nothing if the value is invalid.
@@ -240,6 +246,25 @@ redis_ping() {
   [[ "$(redis-cli -h 127.0.0.1 -p "$port" PING 2>/dev/null || true)" == "PONG" ]]
 }
 
+# Older versions of NetLearn started MariaDB/PostgreSQL on the database port,
+# which is now used by Redis. Stop any leftover legacy DB daemon holding it.
+stop_legacy_db_on_port() {
+  local port="$1" pid cmd cmdfile
+  for cmdfile in /proc/[0-9]*/cmdline; do
+    pid="${cmdfile#/proc/}"; pid="${pid%/cmdline}"
+    [[ "$pid" == "$$" ]] && continue
+    cmd="$(tr '\0' ' ' < "$cmdfile" 2>/dev/null || true)"
+    local exe="${cmd%% *}"; exe="${exe##*/}"
+    if [[ "$exe" =~ ^(mariadbd|mysqld|postgres)$ ]] && [[ "$cmd" == *"${port}"* ]]; then
+      info "Stopping leftover database process (pid ${pid}) on port ${port}..."
+      [[ -x /etc/init.d/mariadb ]] && /etc/init.d/mariadb stop >/dev/null 2>&1 || true
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 20); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+      kill -9 "$pid" 2>/dev/null || true
+    fi
+  done
+}
+
 stop_redis() {
   local port="$1"
   if [[ -f "$REDIS_PID" ]]; then
@@ -264,6 +289,7 @@ start_redis() {
   step "Configuring and starting Redis on port ${port}"
 
   mkdir -p "$DATA_DIR" "$REDIS_DATA_DIR" "$APP_DIR/logs"
+  stop_legacy_db_on_port "$port"
   stop_redis "$port"
 
   cat > "$REDIS_CONF" <<CONF
@@ -569,6 +595,8 @@ resolve_ports() {
   else
     app_port="$(find_free_port "$app_port")"
   fi
+
+  stop_legacy_db_on_port "$redis_port"
 
   # Keep our own running Redis on its configured port; otherwise pick a free one.
   if ! ([[ -f "$REDIS_PID" ]] && kill -0 "$(cat "$REDIS_PID" 2>/dev/null)" 2>/dev/null); then

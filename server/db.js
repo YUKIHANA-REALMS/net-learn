@@ -6,7 +6,7 @@ const Redis = require('ioredis');
 
 const ROOT = path.join(__dirname, '..');
 const DB_PATH = path.resolve(ROOT, process.env.DB_PATH || 'data/netlearn.sqlite');
-const REDIS_HOST = (process.env.REDIS_HOST || process.env.DB_HOST || '127.0.0.1').trim();
+const REDIS_HOST = (process.env.REDIS_HOST || process.env.DB_HOST || '127.0.0.1').replace(/[^a-zA-Z0-9._:-]/g, '').trim() || '127.0.0.1';
 const REDIS_PORT = (() => {
   const raw = String(process.env.REDIS_PORT || process.env.DB_PORT || '');
   const digits = raw.match(/\d+/g);
