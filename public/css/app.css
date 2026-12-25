@@ -413,7 +413,7 @@ body.theme-light .panel-block { background: #fafafa; }
   .messages { padding: 14px 12px 8px; }
   .main { padding-bottom: 0; }
   .typing-indicator { min-height: 18px; padding: 2px 14px; font-size: 11px; }
-  .composer { padding: 0 10px calc(56px + env(safe-area-inset-bottom)); background: transparent; }
+  .composer { padding: 0 10px 68px; background: transparent; }
   .composer-form { padding: 6px 6px 6px 8px; gap: 6px; border-radius: 14px; }
   .msg { max-width: 92%; }
   .msg-body { max-width: calc(100% - 38px); }
@@ -769,7 +769,7 @@ body.theme-light .bottom-nav-item.active { color: #111; background: #ececec; }
   .view-header { flex-direction: column; align-items: flex-start; }
   .profile-page-body { padding: 0 16px 20px; }
   .main { padding-bottom: 0; }
-  .composer { padding: 0 10px calc(56px + env(safe-area-inset-bottom)); }
+  .composer { padding: 0 10px 68px; }
   .bottom-nav { gap: 2px; padding: 4px 6px; max-width: calc(100vw - 16px); }
   .bottom-nav-item { min-width: 52px; padding: 6px 9px; }
 }
