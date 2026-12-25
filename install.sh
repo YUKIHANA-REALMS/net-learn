@@ -1,40 +1,44 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# NetLearn installer
-# Works on: Ubuntu/Debian, proot-distro (Debian/Ubuntu), Docker containers, and most Linux environments.
+# NetLearn installer — SQLite (durable data) + Redis (sessions, presence, realtime pub/sub)
+# Works on: Ubuntu/Debian, proot-distro (Termux), Docker, and most Linux environments.
 # Usage: sudo bash install.sh   (or run as root in containers/proot)
 
 APP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-APP_NAME="netlearn"
 SERVICE_NAME="netlearn"
-DB_NAME="netlearn"
-DB_USER="netlearn"
 APP_PORT_DEFAULT=8000
-DB_PORT_DEFAULT=8001
+REDIS_PORT_DEFAULT=8001
+DATA_DIR="$APP_DIR/data"
+SQLITE_PATH="$DATA_DIR/netlearn.sqlite"
+REDIS_DATA_DIR="$DATA_DIR/redis"
+REDIS_CONF="$DATA_DIR/redis-netlearn.conf"
+REDIS_PID="$DATA_DIR/redis-netlearn.pid"
+REDIS_LOG="$APP_DIR/logs/redis.log"
 
 # ---------- colors / ui ----------
 if [[ -t 1 ]] && command -v tput >/dev/null 2>&1; then
   BOLD="$(tput bold)"; DIM="$(tput dim)"; RESET="$(tput sgr0)"
-  CYAN="$(tput setaf 6)"; GREEN="$(tput setaf 2)"; YELLOW="$(tput setaf 3)"; RED="$(tput setaf 1)"; MAGENTA="$(tput setaf 5)"; WHITE="$(tput setaf 7)"
+  CYAN="$(tput setaf 6)"; GREEN="$(tput setaf 2)"; YELLOW="$(tput setaf 3)"; RED="$(tput setaf 1)"; MAGENTA="$(tput setaf 5)"
 else
-  BOLD=""; DIM=""; RESET=""; CYAN=""; GREEN=""; YELLOW=""; RED=""; MAGENTA=""; WHITE=""
+  BOLD=""; DIM=""; RESET=""; CYAN=""; GREEN=""; YELLOW=""; RED=""; MAGENTA=""
 fi
 
-hr()      { printf '%s\n' "${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"; }
-hr2()     { printf '%s\n' "${DIM}────────────────────────────────────────────────────────────${RESET}"; }
+hr()  { printf '%s\n' "${DIM}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${RESET}"; }
+hr2() { printf '%s\n' "${DIM}────────────────────────────────────────────────────────────${RESET}"; }
 banner() {
   clear 2>/dev/null || true
   printf '%s\n' "${CYAN}${BOLD}"
   cat <<'ART'
-    _   __     __  __                         
-   / | / /__  / /_/ /   ___  ____ __________ 
+    _   __     __  __
+   / | / /__  / /_/ /   ___  ____ __________
   /  |/ / _ \/ __/ /   / _ \/ __ `/ ___/ __ \
  / /|  /  __/ /_/ /___/  __/ /_/ / /  / / / /
-/_/ |_/\___/\__/_____/\___/\__,_/_/  /_/ /_/ 
+/_/ |_/\___/\__/_____/\___/\__,_/_/  /_/ /_/
 ART
   printf '%s\n' "${RESET}"
   printf '%s\n' "${DIM}  Coding learning platform + real-time chat workspace${RESET}"
+  printf '%s\n' "${DIM}  SQLite + Redis${RESET}"
   hr
 }
 log()  { printf '%s\n' "${GREEN}${BOLD}  ✔${RESET} $*"; }
@@ -42,19 +46,23 @@ info() { printf '%s\n' "${CYAN}${BOLD}  ➜${RESET} $*"; }
 warn() { printf '%s\n' "${YELLOW}${BOLD}  !${RESET} $*"; }
 err()  { printf '%s\n' "${RED}${BOLD}  ✖${RESET} $*" >&2; }
 step() { printf '\n%s\n' "${MAGENTA}${BOLD}  ● $*${RESET}"; }
-
 pause() { printf '\n%s' "${DIM}  Press Enter to continue...${RESET}"; read -r _ || true; }
 
 have_cmd() { command -v "$1" >/dev/null 2>&1; }
-
 is_root() { [[ "${EUID:-$(id -u)}" -eq 0 ]]; }
+
+SUDO=""
+if ! is_root && have_cmd sudo; then SUDO="sudo"; fi
+run_root() {
+  if is_root; then "$@"; else $SUDO "$@"; fi
+}
 
 need_root_or_warn() {
   if is_root; then return 0; fi
-  warn "Not running as root. Some steps may fail."
+  warn "Not running as root. Some steps (package install, systemd) may fail."
   warn "Recommended: sudo bash install.sh"
-  if have_cmd proot-distro || [[ -n "${PROOT_DISTRO:-}" ]] || [[ -f /system/build.prop ]]; then
-    info "proot/Termux detected: running without sudo is usually fine inside the distro."
+  if [[ -n "${PROOT_DISTRO:-}" ]] || [[ -n "${TERMUX_VERSION:-}" ]]; then
+    info "proot/Termux detected: running as the distro user is usually fine."
     return 0
   fi
   printf '%s' "  Continue anyway? [y/N]: "
@@ -69,18 +77,14 @@ detect_env() {
   HAS_SYSTEMD="false"
 
   if [[ -f /.dockerenv ]] || grep -qaE '(docker|containerd|kubepods|lxc)' /proc/1/cgroup 2>/dev/null; then
-    IN_CONTAINER="true"
-    ENV_TYPE="container"
+    IN_CONTAINER="true"; ENV_TYPE="container"
   fi
   if [[ -n "${PROOT_DISTRO:-}" ]] || [[ -n "${TERMUX_VERSION:-}" ]] || [[ "${PREFIX:-}" == *"proot-distro"* ]] || grep -qa 'proot' /proc/self/status 2>/dev/null; then
-    IN_PROOT="true"
-    ENV_TYPE="proot"
+    IN_PROOT="true"; ENV_TYPE="proot"
   fi
   if have_cmd systemctl && [[ -d /run/systemd/system ]]; then
     HAS_SYSTEMD="true"
   fi
-
-  # WSL note
   if grep -qi microsoft /proc/version 2>/dev/null; then
     ENV_TYPE="wsl"
   fi
@@ -95,12 +99,6 @@ detect_pkg_mgr() {
   echo "unknown"
 }
 
-SUDO=""
-if ! is_root && have_cmd sudo; then SUDO="sudo"; fi
-run_root() {
-  if is_root; then "$@"; else $SUDO "$@"; fi
-}
-
 port_in_use() {
   local port="$1"
   if have_cmd ss; then
@@ -109,18 +107,13 @@ port_in_use() {
   if have_cmd netstat; then
     netstat -ltn 2>/dev/null | awk '{print $4}' | grep -Eq "(^|:)${port}$" && return 0
   fi
-  if have_cmd lsof; then
-    lsof -nP -iTCP:"$port" -sTCP:LISTEN >/dev/null 2>&1 && return 0
-  fi
-  # fallback: try python
   if have_cmd python3; then
     python3 - "$port" <<'PY' >/dev/null 2>&1 && return 0 || return 1
 import socket, sys
-p=int(sys.argv[1])
-s=socket.socket()
+s = socket.socket()
 try:
-    s.bind(('127.0.0.1', p))
-except Exception:
+    s.bind(('127.0.0.1', int(sys.argv[1])))
+except OSError:
     sys.exit(0)
 else:
     s.close(); sys.exit(1)
@@ -133,11 +126,8 @@ find_free_port() {
   local port="$1"
   local max=$((port+200))
   while [[ "$port" -le "$max" ]]; do
-    if port_in_use "$port"; then
-      port=$((port+1))
-    else
-      echo "$port"; return 0
-    fi
+    port_in_use "$port" || { echo "$port"; return 0; }
+    port=$((port+1))
   done
   err "No free port found near $1"; exit 1
 }
@@ -173,40 +163,32 @@ install_packages() {
   case "$mgr" in
     apt)
       run_root apt-get update -y
-      run_root apt-get install -y curl ca-certificates openssl git lsof procps iproute2
+      run_root apt-get install -y curl ca-certificates openssl git lsof procps iproute2 redis-server python3 make g++
       if ! ensure_node; then
         info "Installing Node.js 20.x (NodeSource)..."
-        if ! curl -fsSL https://deb.nodesource.com/setup_20.x | run_root bash -; then
-          warn "NodeSource setup failed; falling back to distro nodejs packages."
+        if curl -fsSL https://deb.nodesource.com/setup_20.x | run_root bash -; then
+          run_root apt-get install -y nodejs
+        else
+          warn "NodeSource setup failed; falling back to distro nodejs/npm."
+          run_root apt-get install -y nodejs npm || run_root apt-get install -y nodejs
         fi
-        run_root apt-get install -y nodejs npm || run_root apt-get install -y nodejs
       fi
-      run_root apt-get install -y mariadb-server mariadb-client || run_root apt-get install -y default-mysql-server default-mysql-client || run_root apt-get install -y mysql-server mysql-client || true
       ;;
-    dnf)
-      run_root dnf install -y curl ca-certificates openssl git lsof procps-ng iproute
+    dnf|yum)
+      run_root "$mgr" install -y curl ca-certificates openssl git lsof procps-ng iproute redis python3 make gcc gcc-c++
       if ! ensure_node; then
         curl -fsSL https://rpm.nodesource.com/setup_20.x | run_root bash - || true
-        run_root dnf install -y nodejs npm || run_root dnf install -y nodejs
+        run_root "$mgr" install -y nodejs npm || run_root "$mgr" install -y nodejs
       fi
-      run_root dnf install -y mariadb-server mariadb || run_root dnf install -y mysql-server mysql || true
-      ;;
-    yum)
-      run_root yum install -y curl ca-certificates openssl git lsof procps-ng iproute
-      if ! ensure_node; then
-        curl -fsSL https://rpm.nodesource.com/setup_20.x | run_root bash - || true
-        run_root yum install -y nodejs npm || run_root yum install -y nodejs
-      fi
-      run_root yum install -y mariadb-server mariadb || run_root yum install -y mysql-server mysql || true
       ;;
     apk)
-      run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 nodejs npm mariadb mariadb-client || run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 nodejs npm mysql mysql-client
+      run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 redis python3 make g++ nodejs npm
       ;;
     pacman)
-      run_root pacman -Sy --noconfirm curl ca-certificates openssl git lsof procps-ng iproute2 nodejs npm mariadb || true
+      run_root pacman -Sy --noconfirm curl ca-certificates openssl git lsof procps-ng iproute2 redis python3 make gcc nodejs npm || true
       ;;
     *)
-      err "Unsupported package manager. Install manually: Node.js 18+, MariaDB/MySQL, git, curl, openssl."
+      err "Unsupported package manager. Install manually: Node.js 18+, redis-server, git, curl, openssl, python3, make, g++."
       exit 1
       ;;
   esac
@@ -215,251 +197,88 @@ install_packages() {
     err "Node.js/npm installation failed. Please install Node.js 18+ and re-run."
     exit 1
   fi
-  if ! have_cmd mariadb && ! have_cmd mysql && ! have_cmd mariadbd && ! have_cmd mysqld; then
-    err "MariaDB/MySQL installation failed. Please install MariaDB or MySQL and re-run."
+  if ! have_cmd redis-server || ! have_cmd redis-cli; then
+    err "Redis installation failed. Please install redis-server and re-run."
     exit 1
   fi
-  # Some partial installs leave clients without server binaries; ensure server binary exists.
-  if [[ -z "$(mysqld_cmd 2>/dev/null || true)" ]]; then
-    warn "MariaDB server binary not found. Attempting to (re)install server packages..."
-    case "$mgr" in
-      apt) run_root apt-get install -y --reinstall mariadb-server mariadb-server-core mariadb-client mariadb-client-core || run_root apt-get install -y mariadb-server mariadb-client || true ;;
-      dnf) run_root dnf install -y mariadb-server mariadb || true ;;
-      yum) run_root yum install -y mariadb-server mariadb || true ;;
-      apk) run_root apk add --no-cache mariadb mariadb-client || true ;;
-      pacman) run_root pacman -Sy --noconfirm mariadb || true ;;
-    esac
+  log "Packages ready (Node.js $(node -v), Redis $(redis-server --version | awk '{print $3}'))"
+}
+
+redis_ping() {
+  local port="$1"
+  [[ "$(redis-cli -h 127.0.0.1 -p "$port" PING 2>/dev/null || true)" == "PONG" ]]
+}
+
+stop_redis() {
+  local port="$1"
+  if [[ -f "$REDIS_PID" ]]; then
+    local pid; pid="$(cat "$REDIS_PID" 2>/dev/null || true)"
+    if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
+      kill "$pid" 2>/dev/null || true
+      for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 0.2; done
+    fi
+    rm -f "$REDIS_PID"
   fi
-  if [[ -z "$(mysqld_cmd 2>/dev/null || true)" ]]; then
-    err "MariaDB/MySQL server binary (mariadbd/mysqld) not found after install."
-    err "On Ubuntu/Debian try: apt-get install --reinstall mariadb-server mariadb-server-core"
-    exit 1
+  if redis_ping "$port"; then
+    redis-cli -h 127.0.0.1 -p "$port" SHUTDOWN NOSAVE >/dev/null 2>&1 || true
   fi
-  log "Packages ready"
 }
 
-db_data_dir() {
-  for d in /var/lib/mysql /var/lib/mariadb /var/lib/mysql/data; do
-    if [[ -d "$d" ]]; then echo "$d"; return 0; fi
-  done
-  echo "/var/lib/mysql"
-}
+start_redis() {
+  local port="$1"
+  step "Configuring and starting Redis on port ${port}"
 
-db_socket() {
-  for sock in /run/mysqld/mysqld.sock /var/run/mysqld/mysqld.sock /run/mariadb/mariadb.sock /var/lib/mysql/mysql.sock /tmp/mysql.sock; do
-    [[ -S "$sock" ]] && { echo "$sock"; return 0; }
-  done
-  echo ""
-}
+  mkdir -p "$DATA_DIR" "$REDIS_DATA_DIR" "$APP_DIR/logs"
+  stop_redis "$port"
 
-mysql_cmd() {
-  # prefer mariadb client, fallback to mysql
-  if have_cmd mariadb; then echo "mariadb"; return 0; fi
-  if have_cmd mysql; then echo "mysql"; return 0; fi
-  echo "mysql"
-}
-
-mysqld_cmd() {
-  if have_cmd mariadbd; then echo "mariadbd"; return 0; fi
-  if have_cmd mysqld; then echo "mysqld"; return 0; fi
-  # common distro paths
-  for b in /usr/sbin/mariadbd /usr/sbin/mysqld /usr/bin/mariadbd /usr/bin/mysqld; do
-    [[ -x "$b" ]] && { echo "$b"; return 0; }
-  done
-  echo ""
-}
-
-mysql_install_db_cmd() {
-  if have_cmd mariadb-install-db; then echo "mariadb-install-db"; return 0; fi
-  if have_cmd mysql_install_db; then echo "mysql_install_db"; return 0; fi
-  for b in /usr/bin/mariadb-install-db /usr/bin/mysql_install_db; do
-    [[ -x "$b" ]] && { echo "$b"; return 0; }
-  done
-  echo ""
-}
-
-start_mysql() {
-  local db_port="$1"
-  step "Configuring and starting MariaDB/MySQL on port ${db_port}"
-
-  local data_dir conf_dir conf_file run_dir sock
-  data_dir="$(db_data_dir)"
-  run_dir="/run/mysqld"
-  [[ -d /run/mariadb ]] && run_dir="/run/mariadb"
-  conf_dir="/etc/mysql/mariadb.conf.d"
-  [[ -d "$conf_dir" ]] || conf_dir="/etc/mysql/conf.d"
-  [[ -d "$conf_dir" ]] || conf_dir="/etc/my.cnf.d"
-  [[ -d "$conf_dir" ]] || conf_dir="/etc/mysql"
-  run_root mkdir -p "$conf_dir" "$run_dir" 2>/dev/null || true
-
-  conf_file="$conf_dir/99-netlearn.cnf"
-  run_root bash -c "cat > '$conf_file'" <<CONF
-[mysqld]
-bind-address = 127.0.0.1
-port = ${db_port}
-datadir = ${data_dir}
-skip-name-resolve = 1
-character-set-server = utf8mb4
-collation-server = utf8mb4_unicode_ci
-max_connections = 50
+  cat > "$REDIS_CONF" <<CONF
+bind 127.0.0.1
+port ${port}
+dir ${REDIS_DATA_DIR}
+pidfile ${REDIS_PID}
+logfile ${REDIS_LOG}
+daemonize yes
+save 900 1
+save 300 10
+appendonly yes
+appendfsync everysec
+maxmemory 64mb
+maxmemory-policy allkeys-lru
 CONF
 
-  # Ensure data dir exists and initialized
-  run_root mkdir -p "$data_dir" "$run_dir" 2>/dev/null || true
-  if [[ ! -d "$data_dir/mysql" ]]; then
-    local init_cmd; init_cmd="$(mysql_install_db_cmd)"
-    if [[ -n "$init_cmd" ]]; then
-      info "Initializing MariaDB data directory..."
-      rm -rf "$data_dir"/* 2>/dev/null || true
-      mkdir -p "$data_dir" "$run_dir"
-      if id -u mysql >/dev/null 2>&1; then
-        run_root "$init_cmd" --user=mysql --datadir="$data_dir" --auth-root-authentication-method=normal --skip-test-db >/tmp/netlearn-mysql-init.log 2>&1 \
-          || run_root "$init_cmd" --user=mysql --datadir="$data_dir" --auth-root-authentication-method=normal >/tmp/netlearn-mysql-init.log 2>&1 \
-          || run_root "$init_cmd" --user=mysql --datadir="$data_dir" >/tmp/netlearn-mysql-init.log 2>&1 \
-          || true
-      else
-        run_root "$init_cmd" --datadir="$data_dir" --auth-root-authentication-method=normal --skip-test-db >/tmp/netlearn-mysql-init.log 2>&1 \
-          || run_root "$init_cmd" --datadir="$data_dir" --auth-root-authentication-method=normal >>/tmp/netlearn-mysql-init.log 2>&1 \
-          || run_root "$init_cmd" --datadir="$data_dir" >>/tmp/netlearn-mysql-init.log 2>&1 \
-          || true
-      fi
-      if [[ ! -d "$data_dir/mysql" ]]; then
-        warn "mariadb-install-db may have failed; see /tmp/netlearn-mysql-init.log"
-        tail -n 40 /tmp/netlearn-mysql-init.log 2>/dev/null || true
-      fi
-    else
-      warn "No mariadb-install-db/mysql_install_db found; trying to start with existing data dir."
-    fi
-  fi
-  # ownership
-  if id -u mysql >/dev/null 2>&1; then
-    run_root chown -R mysql:mysql "$data_dir" "$run_dir" 2>/dev/null || true
+  redis-server "$REDIS_CONF" >/dev/null 2>&1 || true
+  # daemonize returns before Redis binds the port; give it a moment before fallback.
+  for _ in $(seq 1 10); do
+    redis_ping "$port" && break
+    sleep 0.2
+  done
+
+  if ! redis_ping "$port"; then
+    warn "Redis daemonize mode failed; trying background process mode..."
+    rm -f "$REDIS_PID"
+    nohup redis-server "$REDIS_CONF" --daemonize no >>"$REDIS_LOG" 2>&1 &
+    echo $! > "$REDIS_PID"
   else
-    run_root chown -R "$(id -u)":"$(id -g)" "$data_dir" "$run_dir" 2>/dev/null || true
-  fi
-
-  if [[ "$HAS_SYSTEMD" == "true" ]]; then
-    run_root systemctl enable mariadb >/dev/null 2>&1 || run_root systemctl enable mysql >/dev/null 2>&1 || run_root systemctl enable mysqld >/dev/null 2>&1 || true
-    run_root systemctl restart mariadb >/dev/null 2>&1 || run_root systemctl restart mysql >/dev/null 2>&1 || run_root systemctl restart mysqld >/dev/null 2>&1 || true
-  else
-    # manual/background mode (proot/docker)
-    local mysqld; mysqld="$(mysqld_cmd)"
-    if [[ -z "$mysqld" ]]; then
-      err "Could not find mysqld/mariadbd binary."
-      exit 1
-    fi
-    # stop any existing instance we started
-    if [[ -f /tmp/netlearn-mysql.pid ]]; then
-      local oldpid; oldpid="$(cat /tmp/netlearn-mysql.pid 2>/dev/null || true)"
-      [[ -n "$oldpid" ]] && kill "$oldpid" 2>/dev/null || true
-      rm -f /tmp/netlearn-mysql.pid
-    fi
-    # also try to stop via mysqladmin (best effort)
-    if have_cmd mysqladmin; then
-      mysqladmin --protocol=tcp -h 127.0.0.1 -P "$db_port" -uroot shutdown >/dev/null 2>&1 || true
-    fi
-
-    # prepare log/pid
-    rm -f /tmp/netlearn-mysql.log
-    touch /tmp/netlearn-mysql.log /tmp/netlearn-mysql.pid 2>/dev/null || true
-    chmod 666 /tmp/netlearn-mysql.log /tmp/netlearn-mysql.pid 2>/dev/null || true
-
-    # start in background. Run as root when possible (common in proot/containers); pass --user=mysql only when started as root and mysql user exists.
-    if [[ "$(id -u)" == "0" ]]; then
-      if id -u mysql >/dev/null 2>&1; then
-        nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket="${run_dir}/mysqld.sock" --pid-file="${run_dir}/mysqld.pid" --user=mysql --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >>/tmp/netlearn-mysql.log 2>&1 &
-      else
-        nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket="${run_dir}/mysqld.sock" --pid-file="${run_dir}/mysqld.pid" --user=root --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >>/tmp/netlearn-mysql.log 2>&1 &
-      fi
-      echo $! > /tmp/netlearn-mysql.pid
-    else
-      nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket="${run_dir}/mysqld.sock" --pid-file="${run_dir}/mysqld.pid" --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >>/tmp/netlearn-mysql.log 2>&1 &
-      echo $! > /tmp/netlearn-mysql.pid
+    if [[ ! -f "$REDIS_PID" ]]; then
+      redis-cli -h 127.0.0.1 -p "$port" INFO server 2>/dev/null | grep -E '^process_id:' | cut -d: -f2 | tr -d '\r' > "$REDIS_PID" || true
     fi
   fi
 
-  # wait for readiness
-  for i in $(seq 1 30); do
-    if mysql_is_ready "$db_port"; then
-      log "MariaDB/MySQL is ready"
+  for _ in $(seq 1 30); do
+    if redis_ping "$port"; then
+      log "Redis is ready on 127.0.0.1:${port}"
       return 0
     fi
     sleep 1
   done
-  warn "MariaDB/MySQL did not confirm readiness on port ${db_port}."
-  warn "Last MariaDB log lines:"
-  tail -n 40 /tmp/netlearn-mysql.log 2>/dev/null || true
+
+  err "Redis did not start on port ${port}. Last Redis log lines:"
+  tail -n 40 "$REDIS_LOG" 2>/dev/null || true
   return 1
-}
-
-mysql_is_ready() {
-  local port="$1"
-  local client; client="$(mysql_cmd)"
-  if have_cmd "$client"; then
-    "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot -e "SELECT 1" >/dev/null 2>&1 && return 0
-    local sock; sock="$(db_socket)"
-    if [[ -n "$sock" ]]; then
-      "$client" --socket="$sock" -uroot -e "SELECT 1" >/dev/null 2>&1 && return 0
-    fi
-    "$client" -uroot -e "SELECT 1" >/dev/null 2>&1 && return 0
-  fi
-  return 1
-}
-
-mysql_exec_root() {
-  local port="$1"; shift
-  local client; client="$(mysql_cmd)"
-  local sock; sock="$(db_socket)"
-  # Try TCP root no-pass first
-  if "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot -e "SELECT 1" >/dev/null 2>&1; then
-    "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot "$@"
-    return $?
-  fi
-  # Try socket
-  if [[ -n "$sock" ]] && "$client" --socket="$sock" -uroot -e "SELECT 1" >/dev/null 2>&1; then
-    "$client" --socket="$sock" -uroot "$@"
-    return $?
-  fi
-  # Last attempt: tcp (will show real error)
-  "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot "$@"
-}
-
-create_db_and_user() {
-  local db_port="$1" db_password="$2"
-  step "Configuring database"
-  local esc_pass
-  esc_pass="${db_password//\'/\'\'}"
-
-  # If root TCP access is unavailable but local socket root is, make TCP root usable for installer.
-  local client sock
-  client="$(mysql_cmd)"
-  sock="$(db_socket)"
-  if ! "$client" --protocol=tcp -h 127.0.0.1 -P "$db_port" -uroot -e "SELECT 1" >/dev/null 2>&1; then
-    if [[ -n "$sock" ]] && "$client" --socket="$sock" -uroot -e "SELECT 1" >/dev/null 2>&1; then
-      "$client" --socket="$sock" -uroot <<SQL >/dev/null 2>&1 || true
-CREATE USER IF NOT EXISTS 'root'@'127.0.0.1' IDENTIFIED VIA mysql_native_password USING PASSWORD('');
-ALTER USER 'root'@'127.0.0.1' IDENTIFIED VIA mysql_native_password USING PASSWORD('');
-GRANT ALL PRIVILEGES ON *.* TO 'root'@'127.0.0.1' WITH GRANT OPTION;
-FLUSH PRIVILEGES;
-SQL
-    fi
-  fi
-
-  mysql_exec_root "$db_port" <<SQL
-CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER IF NOT EXISTS '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${esc_pass}';
-ALTER USER '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${esc_pass}';
-CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${esc_pass}';
-ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${esc_pass}';
-GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'127.0.0.1';
-GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'localhost';
-FLUSH PRIVILEGES;
-SQL
-  log "Database ${DB_NAME} ready"
 }
 
 write_env_file() {
-  local app_port="$1" db_port="$2" db_password="$3" keep_secret="${4:-}"
+  local app_port="$1" redis_port="$2" keep_secret="${3:-}"
   local env_file="$APP_DIR/.env"
   local secret="$keep_secret"
   [[ -z "$secret" ]] && secret="$(read_env_value SESSION_SECRET "$env_file")"
@@ -471,34 +290,40 @@ write_env_file() {
 
   cat > "$env_file" <<ENV
 PORT=${app_port}
-DB_HOST=127.0.0.1
-DB_PORT=${db_port}
-DB_NAME=${DB_NAME}
-DB_USER=${DB_USER}
-DB_PASSWORD=${db_password}
+DB_PATH=./data/netlearn.sqlite
+REDIS_HOST=127.0.0.1
+REDIS_PORT=${redis_port}
+DB_PORT=${redis_port}
 SESSION_SECRET=${secret}
 NODE_ENV=production
 TRUST_PROXY=1
 ENV
   chmod 600 "$env_file" 2>/dev/null || true
-  log ".env configured (app:${app_port} db:${db_port})"
+  log ".env configured (app:${app_port} redis:${redis_port})"
 }
 
 install_node_deps() {
   step "Installing Node.js dependencies"
   cd "$APP_DIR"
-  # try with omit=dev, fallback for older npm
-  if ! npm install --omit=dev 2>/tmp/netlearn-npm.err; then
-    npm install --production 2>/tmp/netlearn-npm.err || npm install
+  if ! npm install --omit=dev >/tmp/netlearn-npm.log 2>&1; then
+    warn "npm install --omit=dev failed; retrying with npm install..."
+    tail -n 20 /tmp/netlearn-npm.log || true
+    if ! npm install >>/tmp/netlearn-npm.log 2>&1; then
+      err "npm install failed. Last lines:"
+      tail -n 40 /tmp/netlearn-npm.log || true
+      return 1
+    fi
   fi
   log "Dependencies installed"
 }
 
 stop_app_process() {
   local pidfile="$APP_DIR/.netlearn.pid"
+  if [[ "$HAS_SYSTEMD" == "true" ]] && is_root && have_cmd systemctl; then
+    run_root systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
+  fi
   if [[ -f "$pidfile" ]]; then
-    local pid
-    pid="$(cat "$pidfile" 2>/dev/null || true)"
+    local pid; pid="$(cat "$pidfile" 2>/dev/null || true)"
     if [[ -n "$pid" ]] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
       sleep 1
@@ -506,34 +331,33 @@ stop_app_process() {
     fi
     rm -f "$pidfile"
   fi
-  # also kill by pattern (scoped to this app directory)
   if have_cmd pkill; then
     pkill -f "${APP_DIR}/server/index.js" 2>/dev/null || true
   fi
 }
 
 start_app_process() {
-  local app_port="$1"
   stop_app_process
   cd "$APP_DIR"
   mkdir -p "$APP_DIR/logs"
   nohup node server/index.js >> "$APP_DIR/logs/app.log" 2>&1 &
   echo $! > "$APP_DIR/.netlearn.pid"
   sleep 2
-  if kill -0 "$(cat "$APP_DIR/.netlearn.pid")" 2>/dev/null; then
+  if kill -0 "$(cat "$APP_DIR/.netlearn.pid" 2>/dev/null)" 2>/dev/null; then
     log "App started (pid $(cat "$APP_DIR/.netlearn.pid"))"
   else
-    warn "App may have failed to start. Check logs: $APP_DIR/logs/app.log"
+    err "App failed to start. Last log lines:"
+    tail -n 40 "$APP_DIR/logs/app.log" || true
+    return 1
   fi
 }
 
 install_systemd_service() {
-  local node_bin
-  node_bin="$(command -v node)"
+  local node_bin; node_bin="$(command -v node)"
   cat > "/tmp/${SERVICE_NAME}.service" <<SERVICE
 [Unit]
-Description=NetLearn Chat App
-After=network.target mariadb.service mysql.service mysqld.service
+Description=NetLearn Chat App (SQLite + Redis)
+After=network.target
 Wants=network.target
 
 [Service]
@@ -558,13 +382,13 @@ SERVICE
 }
 
 start_app() {
-  local app_port="$1"
   step "Starting NetLearn app"
   if [[ "$HAS_SYSTEMD" == "true" ]] && is_root; then
+    stop_app_process
     install_systemd_service
   else
     info "No systemd detected (or not root for service install). Using background process mode."
-    start_app_process "$app_port"
+    start_app_process
     warn "In proot/docker without systemd, the app won't auto-start after reboot."
     info "Start manually: cd $APP_DIR && npm start"
   fi
@@ -572,36 +396,33 @@ start_app() {
 
 open_firewall() {
   local app_port="$1"
-  if have_cmd ufw; then
-    if ufw status 2>/dev/null | grep -q "Status: active"; then
-      run_root ufw allow "$app_port"/tcp >/dev/null 2>&1 || true
-      log "Firewall (ufw): allowed port ${app_port}"
-    fi
+  if have_cmd ufw && ufw status 2>/dev/null | grep -q "Status: active"; then
+    run_root ufw allow "$app_port"/tcp >/dev/null 2>&1 || true
+    log "Firewall (ufw): allowed port ${app_port}"
   fi
-  if have_cmd firewall-cmd; then
-    if firewall-cmd --state >/dev/null 2>&1; then
-      run_root firewall-cmd --permanent --add-port="$app_port"/tcp >/dev/null 2>&1 || true
-      run_root firewall-cmd --reload >/dev/null 2>&1 || true
-      log "Firewall (firewalld): allowed port ${app_port}"
-    fi
+  if have_cmd firewall-cmd && firewall-cmd --state >/dev/null 2>&1; then
+    run_root firewall-cmd --permanent --add-port="$app_port"/tcp >/dev/null 2>&1 || true
+    run_root firewall-cmd --reload >/dev/null 2>&1 || true
+    log "Firewall (firewalld): allowed port ${app_port}"
   fi
 }
 
 health_check() {
   local app_port="$1"
-  sleep 2
-  if have_cmd curl; then
+  for _ in $(seq 1 15); do
     if curl -fsS "http://127.0.0.1:${app_port}/api/health" >/dev/null 2>&1; then
       log "Health check: OK"
       return 0
     fi
-  fi
-  warn "Health check did not confirm yet. The app may still be starting."
+    sleep 1
+  done
+  err "Health check failed. Last app log lines:"
+  tail -n 40 "$APP_DIR/logs/app.log" 2>/dev/null || true
   return 1
 }
 
 print_summary() {
-  local app_port="$1" db_port="$2" db_password="$3"
+  local app_port="$1" redis_port="$2"
   local ip
   ip="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
   [[ -z "$ip" ]] && ip="YOUR_SERVER_IP"
@@ -612,8 +433,8 @@ print_summary() {
   printf "  %-22s %s\n" "${BOLD}Local URL${RESET}" "http://127.0.0.1:${app_port}"
   printf "  %-22s %s\n" "${BOLD}Network URL${RESET}" "http://${ip}:${app_port}"
   printf "  %-22s %s\n" "${BOLD}App port${RESET}" "${app_port}"
-  printf "  %-22s %s\n" "${BOLD}Database port${RESET}" "${db_port}"
-  printf "  %-22s %s\n" "${BOLD}Database${RESET}" "${DB_NAME} / ${DB_USER}"
+  printf "  %-22s %s\n" "${BOLD}Redis port${RESET}" "${redis_port}"
+  printf "  %-22s %s\n" "${BOLD}SQLite database${RESET}" "${SQLITE_PATH}"
   printf "  %-22s %s\n" "${BOLD}Environment${RESET}" "${ENV_TYPE} (systemd: ${HAS_SYSTEMD})"
   hr2
   printf '%s\n' "${DIM}  Cloudflare Tunnel: point to http://127.0.0.1:${app_port}${RESET}"
@@ -629,17 +450,16 @@ print_summary() {
 }
 
 resolve_ports() {
-  local requested_app="${1:-}" requested_db="${2:-}"
+  local requested_app="${1:-}" requested_redis="${2:-}"
   local env_file="$APP_DIR/.env"
-  local app_port db_port
+  local app_port redis_port cur_port
 
   app_port="${requested_app:-$(read_env_value PORT "$env_file")}"
-  db_port="${requested_db:-$(read_env_value DB_PORT "$env_file")}"
+  redis_port="${requested_redis:-$(read_env_value REDIS_PORT "$env_file")}"
+  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$env_file")"
   [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  [[ -z "$db_port" ]] && db_port="$DB_PORT_DEFAULT"
+  [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
 
-  # if port is used by our own running service, keep it; else find free
-  local cur_port
   cur_port="$(read_env_value PORT "$env_file")"
   if [[ -n "$cur_port" ]] && [[ "$app_port" == "$cur_port" ]]; then
     if port_in_use "$app_port" && { ! have_cmd curl || ! curl -fsS "http://127.0.0.1:${app_port}/api/health" >/dev/null 2>&1; }; then
@@ -649,13 +469,16 @@ resolve_ports() {
   else
     app_port="$(find_free_port "$app_port")"
   fi
-  if [[ -n "$(read_env_value DB_PORT "$env_file")" ]] && [[ "$db_port" == "$(read_env_value DB_PORT "$env_file")" ]]; then
-    : # keep
-  else
-    db_port="$(find_free_port "$db_port")"
+
+  # Keep our own running Redis on its configured port; otherwise pick a free one.
+  if ! ([[ -f "$REDIS_PID" ]] && kill -0 "$(cat "$REDIS_PID" 2>/dev/null)" 2>/dev/null); then
+    if port_in_use "$redis_port" && ! redis_ping "$redis_port"; then
+      warn "Configured Redis port ${redis_port} is taken by another process; choosing a free port."
+      redis_port="$(find_free_port "$((redis_port+1))")"
+    fi
   fi
-  if [[ "$db_port" == "$app_port" ]]; then db_port="$(find_free_port "$((app_port+1))")"; fi
-  echo "$app_port $db_port"
+  if [[ "$redis_port" == "$app_port" ]]; then redis_port="$(find_free_port "$((app_port+1))")"; fi
+  echo "$app_port $redis_port"
 }
 
 do_install() {
@@ -664,30 +487,22 @@ do_install() {
   info "Environment: ${BOLD}${ENV_TYPE}${RESET}  |  systemd: ${HAS_SYSTEMD}  |  container: ${IN_CONTAINER}  |  proot: ${IN_PROOT}"
   need_root_or_warn
 
-  local mgr
-  mgr="$(detect_pkg_mgr)"
+  local mgr; mgr="$(detect_pkg_mgr)"
   info "Package manager: ${mgr}"
-
   install_packages "$mgr"
 
-  local ports app_port db_port
+  local ports app_port redis_port
   ports="$(resolve_ports)"
   app_port="$(echo "$ports" | awk '{print $1}')"
-  db_port="$(echo "$ports" | awk '{print $2}')"
+  redis_port="$(echo "$ports" | awk '{print $2}')"
 
-  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
-
-  local db_password
-  db_password="$(read_env_value DB_PASSWORD "$APP_DIR/.env")"
-  [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
-
-  create_db_and_user "$db_port" "$db_password"
-  write_env_file "$app_port" "$db_port" "$db_password"
-  install_node_deps
+  start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
+  write_env_file "$app_port" "$redis_port"
+  install_node_deps || exit 1
   open_firewall "$app_port"
-  start_app "$app_port"
+  start_app || exit 1
   health_check "$app_port" || true
-  print_summary "$app_port" "$db_port" "$db_password"
+  print_summary "$app_port" "$redis_port"
 }
 
 do_update() {
@@ -707,8 +522,7 @@ do_update() {
     info "Installing git..."
     case "$mgr" in
       apt) run_root apt-get update -y && run_root apt-get install -y git ;;
-      dnf) run_root dnf install -y git ;;
-      yum) run_root yum install -y git ;;
+      dnf|yum) run_root "$mgr" install -y git ;;
       apk) run_root apk add --no-cache git ;;
       pacman) run_root pacman -Sy --noconfirm git ;;
     esac
@@ -721,51 +535,43 @@ do_update() {
   git fetch --all --prune
   git pull --ff-only origin "$branch" 2>/dev/null || git pull origin "$branch" || warn "Git pull had issues; continuing with local files."
 
-  local ports app_port db_port
+  local ports app_port redis_port secret
   ports="$(resolve_ports)"
   app_port="$(echo "$ports" | awk '{print $1}')"
-  db_port="$(echo "$ports" | awk '{print $2}')"
-
-  # keep db password/secret
-  local db_password secret
-  db_password="$(read_env_value DB_PASSWORD "$APP_DIR/.env")"
+  redis_port="$(echo "$ports" | awk '{print $2}')"
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
-  [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
 
-  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
-  create_db_and_user "$db_port" "$db_password"
-  write_env_file "$app_port" "$db_port" "$db_password" "$secret"
-  install_node_deps
-  start_app "$app_port"
+  install_packages "$mgr"
+  start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
+  write_env_file "$app_port" "$redis_port" "$secret"
+  install_node_deps || exit 1
+  start_app || exit 1
   health_check "$app_port" || true
-  print_summary "$app_port" "$db_port" "$db_password"
+  print_summary "$app_port" "$redis_port"
 }
 
 do_reinstall() {
   banner
   detect_env
   need_root_or_warn
-  step "Reinstalling NetLearn (keeping DB data and .env settings where possible)"
+  step "Reinstalling NetLearn (keeping SQLite data and .env settings where possible)"
 
   local mgr; mgr="$(detect_pkg_mgr)"
   install_packages "$mgr"
 
-  local ports app_port db_port db_password secret
+  local ports app_port redis_port secret
   ports="$(resolve_ports)"
   app_port="$(echo "$ports" | awk '{print $1}')"
-  db_port="$(echo "$ports" | awk '{print $2}')"
-  db_password="$(read_env_value DB_PASSWORD "$APP_DIR/.env")"
+  redis_port="$(echo "$ports" | awk '{print $2}')"
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
-  [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
 
-  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
-  create_db_and_user "$db_port" "$db_password"
-  write_env_file "$app_port" "$db_port" "$db_password" "$secret"
-  install_node_deps
+  start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
+  write_env_file "$app_port" "$redis_port" "$secret"
+  install_node_deps || exit 1
   open_firewall "$app_port"
-  start_app "$app_port"
+  start_app || exit 1
   health_check "$app_port" || true
-  print_summary "$app_port" "$db_port" "$db_password"
+  print_summary "$app_port" "$redis_port"
 }
 
 do_fix() {
@@ -782,43 +588,32 @@ do_fix() {
   fi
 
   local mgr; mgr="$(detect_pkg_mgr)"
-  # ensure node/mysql exist
-  if ! have_cmd node || { ! have_cmd mariadb && ! have_cmd mysql && ! have_cmd mariadbd && ! have_cmd mysqld; }; then
+  if ! have_cmd node || ! have_cmd redis-server || ! have_cmd redis-cli; then
     install_packages "$mgr"
   fi
 
-  local app_port db_port db_password secret
+  local app_port redis_port secret
   app_port="$(read_env_value PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  db_port="$(read_env_value DB_PORT "$env_file")"; [[ -z "$db_port" ]] && db_port="$DB_PORT_DEFAULT"
-  db_password="$(read_env_value DB_PASSWORD "$env_file")"; [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
+  redis_port="$(read_env_value REDIS_PORT "$env_file")"
+  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$env_file")"
+  [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
   secret="$(read_env_value SESSION_SECRET "$env_file")"
 
-  # fix port conflicts (only if something else holds it and we can't reach health)
   if port_in_use "$app_port" && { ! have_cmd curl || ! curl -fsS "http://127.0.0.1:${app_port}/api/health" >/dev/null 2>&1; }; then
     warn "Port ${app_port} is busy and not NetLearn. Picking a free port..."
     app_port="$(find_free_port "$((app_port+1))")"
   fi
 
-  info "Ensuring uploads directory..."
-  mkdir -p "$APP_DIR/public/uploads"
+  info "Ensuring directories..."
+  mkdir -p "$DATA_DIR" "$REDIS_DATA_DIR" "$APP_DIR/public/uploads" "$APP_DIR/logs"
   chmod 755 "$APP_DIR/public/uploads" 2>/dev/null || true
 
-  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
-  create_db_and_user "$db_port" "$db_password"
-  write_env_file "$app_port" "$db_port" "$db_password" "$secret"
-
-  info "Reinstalling dependencies..."
-  install_node_deps
-
-  # clear stale pid/service mismatch
-  if [[ "$HAS_SYSTEMD" == "true" ]] && is_root; then
-    run_root systemctl restart "$SERVICE_NAME" 2>/dev/null || start_app "$app_port"
-  else
-    start_app "$app_port"
-  fi
-
+  start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
+  write_env_file "$app_port" "$redis_port" "$secret"
+  install_node_deps || exit 1
+  start_app || exit 1
   health_check "$app_port" || true
-  print_summary "$app_port" "$db_port" "$db_password"
+  print_summary "$app_port" "$redis_port"
 }
 
 do_factory_reset() {
@@ -826,7 +621,7 @@ do_factory_reset() {
   detect_env
   need_root_or_warn
   step "Factory reset"
-  printf '%s\n' "${RED}${BOLD}  WARNING:${RESET} This will erase chat data, users, uploads, and local app settings."
+  printf '%s\n' "${RED}${BOLD}  WARNING:${RESET} This will erase chat data, users, uploads, Redis cache, and local app settings."
   printf '%s\n' "${DIM}  The source code will NOT be deleted.${RESET}"
   echo ""
   printf "  Type %s to confirm: " "${BOLD}RESET${RESET}"
@@ -837,40 +632,30 @@ do_factory_reset() {
   fi
 
   local env_file="$APP_DIR/.env"
-  local app_port db_port db_password
+  local app_port redis_port
   app_port="$(read_env_value PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  db_port="$(read_env_value DB_PORT "$env_file")"; [[ -z "$db_port" ]] && db_port="$DB_PORT_DEFAULT"
-  db_password="netlearn_$(random_secret | cut -c1-16)"
+  redis_port="$(read_env_value REDIS_PORT "$env_file")"; [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
 
   info "Stopping app..."
-  if [[ "$HAS_SYSTEMD" == "true" ]] && is_root; then
-    run_root systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
-  fi
   stop_app_process || true
 
-  start_mysql "$db_port" || { err "MariaDB/MySQL failed to start. Check /tmp/netlearn-mysql.log"; exit 1; }
-
-  info "Resetting database..."
-  mysql_exec_root "$db_port" <<SQL || true
-DROP DATABASE IF EXISTS \`${DB_NAME}\`;
-DROP USER IF EXISTS '${DB_USER}'@'127.0.0.1';
-DROP USER IF EXISTS '${DB_USER}'@'localhost';
-FLUSH PRIVILEGES;
-SQL
-  create_db_and_user "$db_port" "$db_password"
+  info "Erasing SQLite data and Redis cache..."
+  rm -f "$SQLITE_PATH" "$SQLITE_PATH"-wal "$SQLITE_PATH"-shm
+  stop_redis "$redis_port"
+  rm -rf "$REDIS_DATA_DIR"
+  mkdir -p "$REDIS_DATA_DIR"
 
   info "Clearing uploads..."
   mkdir -p "$APP_DIR/public/uploads"
   find "$APP_DIR/public/uploads" -mindepth 1 -maxdepth 1 -type f ! -name '.gitkeep' -delete 2>/dev/null || true
   rm -f "$APP_DIR/.env.bak" "$APP_DIR"/.env.bak.* 2>/dev/null || true
 
-  info "Writing fresh configuration..."
-  write_env_file "$app_port" "$db_port" "$db_password" ""
-
-  install_node_deps
-  start_app "$app_port"
+  write_env_file "$app_port" "$redis_port" ""
+  start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
+  install_node_deps || exit 1
+  start_app || exit 1
   health_check "$app_port" || true
-  print_summary "$app_port" "$db_port" "$db_password"
+  print_summary "$app_port" "$redis_port"
   log "Factory reset complete. Fresh install state is ready."
 }
 
@@ -887,26 +672,19 @@ do_delete() {
     return 0
   fi
 
-  if [[ "$HAS_SYSTEMD" == "true" ]] && is_root; then
-    run_root systemctl stop "$SERVICE_NAME" >/dev/null 2>&1 || true
-    run_root systemctl disable "$SERVICE_NAME" >/dev/null 2>&1 || true
-    run_root rm -f "/etc/systemd/system/${SERVICE_NAME}.service" 2>/dev/null || true
-    run_root systemctl daemon-reload >/dev/null 2>&1 || true
-  fi
   stop_app_process || true
 
-  printf "  Also delete MariaDB/MySQL database '${DB_NAME}' and user '${DB_USER}'? [y/N]: "
-  read -r dbconfirm || true
-  if [[ "$dbconfirm" =~ ^[Yy]$ ]]; then
-    local db_port
-    db_port="$(read_env_value DB_PORT "$APP_DIR/.env")"; [[ -z "$db_port" ]] && db_port="$DB_PORT_DEFAULT"
-    mysql_exec_root "$db_port" <<SQL >/dev/null 2>&1 || warn "Could not drop database/user."
-DROP DATABASE IF EXISTS \\`${DB_NAME}\\`;
-DROP USER IF EXISTS '${DB_USER}'@'127.0.0.1';
-DROP USER IF EXISTS '${DB_USER}'@'localhost';
-FLUSH PRIVILEGES;
-SQL
-    log "Database/user removed (if present)."
+  local redis_port
+  redis_port="$(read_env_value REDIS_PORT "$APP_DIR/.env")"
+  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$APP_DIR/.env")"
+  [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
+  stop_redis "$redis_port"
+
+  printf "  Also delete SQLite database and Redis data? [y/N]: "
+  read -r dataconfirm || true
+  if [[ "$dataconfirm" =~ ^[Yy]$ ]]; then
+    rm -rf "$DATA_DIR"
+    log "SQLite database and Redis data removed."
   fi
 
   printf "  Delete project files in '${APP_DIR}' (including uploads/.env)? [y/N]: "
@@ -928,9 +706,11 @@ show_status() {
   banner
   detect_env
   local env_file="$APP_DIR/.env"
-  local app_port db_port
+  local app_port redis_port
   app_port="$(read_env_value PORT "$env_file")"; [[ -z "$app_port" ]] && app_port="$APP_PORT_DEFAULT"
-  db_port="$(read_env_value DB_PORT "$env_file")"; [[ -z "$db_port" ]] && db_port="$DB_PORT_DEFAULT"
+  redis_port="$(read_env_value REDIS_PORT "$env_file")"
+  [[ -z "$redis_port" ]] && redis_port="$(read_env_value DB_PORT "$env_file")"
+  [[ -z "$redis_port" ]] && redis_port="$REDIS_PORT_DEFAULT"
 
   printf '%s\n' "${BOLD}  Environment${RESET}"
   printf "  %-18s %s\n" "Type:" "$ENV_TYPE"
@@ -938,9 +718,15 @@ show_status() {
   printf "  %-18s %s\n" "Container:" "$IN_CONTAINER"
   printf "  %-18s %s\n" "Proot:" "$IN_PROOT"
   hr2
-  printf '%s\n' "${BOLD}  App${RESET}"
+  printf '%s\n' "${BOLD}  Services${RESET}"
   printf "  %-18s %s\n" "App port:" "$app_port"
-  printf "  %-18s %s\n" "DB port:" "$db_port"
+  printf "  %-18s %s\n" "Redis port:" "$redis_port"
+  printf "  %-18s %s\n" "Redis:" "$(redis_ping "$redis_port" && echo "${GREEN}PONG${RESET}" || echo "${YELLOW}not responding${RESET}")"
+  if [[ -f "$SQLITE_PATH" ]]; then
+    printf "  %-18s %s\n" "SQLite:" "${GREEN}${SQLITE_PATH}${RESET}"
+  else
+    printf "  %-18s %s\n" "SQLite:" "${YELLOW}not created yet${RESET}"
+  fi
   if [[ -f "$env_file" ]]; then
     printf "  %-18s %s\n" "Config:" "present (.env)"
   else
@@ -952,9 +738,7 @@ show_status() {
     printf "  %-18s %s\n" "Health:" "${YELLOW}not responding${RESET}"
   fi
   if [[ "$HAS_SYSTEMD" == "true" ]] && is_root && have_cmd systemctl; then
-    local svc_state
-    svc_state="$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo 'unknown')"
-    printf "  %-18s %s\n" "Service:" "$svc_state"
+    printf "  %-18s %s\n" "Service:" "$(systemctl is-active "$SERVICE_NAME" 2>/dev/null || echo 'unknown')"
   else
     local pidfile="$APP_DIR/.netlearn.pid"
     if [[ -f "$pidfile" ]] && kill -0 "$(cat "$pidfile" 2>/dev/null)" 2>/dev/null; then
@@ -972,10 +756,10 @@ show_menu() {
     detect_env
     printf '%s\n' "${BOLD}  Select an action${RESET}"
     echo ""
-    printf "  ${CYAN}${BOLD}1)${RESET} Install            ${DIM}Fresh setup (auto ports, DB, service)${RESET}\n"
+    printf "  ${CYAN}${BOLD}1)${RESET} Install            ${DIM}Fresh setup (auto ports, Redis, service)${RESET}\n"
     printf "  ${CYAN}${BOLD}2)${RESET} Update             ${DIM}Pull latest code + restart safely${RESET}\n"
-    printf "  ${CYAN}${BOLD}3)${RESET} Reinstall          ${DIM}Repair install, keep data/.env${RESET}\n"
-    printf "  ${CYAN}${BOLD}4)${RESET} Fix                ${DIM}Auto-fix ports, DB, deps, permissions${RESET}\n"
+    printf "  ${CYAN}${BOLD}3)${RESET} Reinstall          ${DIM}Repair install, keep SQLite data/.env${RESET}\n"
+    printf "  ${CYAN}${BOLD}4)${RESET} Fix                ${DIM}Auto-fix ports, Redis, deps, permissions${RESET}\n"
     printf "  ${CYAN}${BOLD}5)${RESET} Factory reset      ${DIM}Wipe data/uploads and start fresh${RESET}\n"
     printf "  ${CYAN}${BOLD}6)${RESET} Delete             ${DIM}Remove service/app/database${RESET}\n"
     printf "  ${CYAN}${BOLD}7)${RESET} Status             ${DIM}Show environment and health${RESET}\n"

@@ -1,76 +1,123 @@
-const mysql = require('mysql2/promise');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const Database = require('better-sqlite3');
+const Redis = require('ioredis');
 
-const DB_HOST = process.env.DB_HOST || '127.0.0.1';
-const DB_PORT = Number(process.env.DB_PORT || 8001);
-const DB_NAME = process.env.DB_NAME || 'netlearn';
-const DB_USER = process.env.DB_USER || 'netlearn';
-const DB_PASSWORD = process.env.DB_PASSWORD || 'netlearn_password_change_me';
+const ROOT = path.join(__dirname, '..');
+const DB_PATH = path.resolve(ROOT, process.env.DB_PATH || 'data/netlearn.sqlite');
+const REDIS_HOST = process.env.REDIS_HOST || process.env.DB_HOST || '127.0.0.1';
+const REDIS_PORT = Number(process.env.REDIS_PORT || process.env.DB_PORT || 8001);
 
-let pool;
+const INSTANCE_ID = crypto.randomBytes(8).toString('hex');
+const EVENT_CHANNEL = 'netlearn:events';
+const BROADCAST_CHANNEL = 'netlearn:broadcast';
+const SESSION_PREFIX = 'netlearn:sess:';
+const USER_SESSIONS_PREFIX = 'netlearn:user_sess:';
+const ONLINE_PREFIX = 'netlearn:online:';
 
-function getPool() {
-  if (!pool) {
-    pool = mysql.createPool({
-      host: DB_HOST,
-      port: DB_PORT,
-      database: DB_NAME,
-      user: DB_USER,
-      password: DB_PASSWORD,
-      waitForConnections: true,
-      connectionLimit: 10,
-      namedPlaceholders: false,
-      multipleStatements: true,
-      timezone: 'Z',
-      dateStrings: false,
-      charset: 'utf8mb4',
-    });
+let sqlite = null;
+let redis = null;
+let subscriber = null;
+let redisErrorLogged = false;
+
+function getSqlite() {
+  if (!sqlite) {
+    fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
+    sqlite = new Database(DB_PATH);
+    try {
+      sqlite.pragma('journal_mode = WAL');
+    } catch {
+      // Some proot/FUSE filesystems do not support WAL; fall back safely.
+      sqlite.pragma('journal_mode = DELETE');
+    }
+    sqlite.pragma('foreign_keys = ON');
+    sqlite.pragma('busy_timeout = 5000');
+    sqlite.pragma('synchronous = NORMAL');
+    // Keep existing SQL portable: NOW() returns the same ISO-8601 UTC format
+    // as all default timestamps, so lexicographic comparisons work correctly.
+    sqlite.function('NOW', () => new Date().toISOString());
   }
-  return pool;
+  return sqlite;
 }
 
-function convertPlaceholders(text, params) {
-  // Convert Postgres-style $1, $2... to MySQL ? placeholders.
-  // Also handle "= ANY($n::type)" / "IN ($n)" patterns with array params.
+function makeRedisClient() {
+  const client = new Redis({
+    host: REDIS_HOST,
+    port: REDIS_PORT,
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+    enableOfflineQueue: false,
+    retryStrategy: (times) => Math.min(times * 200, 2000),
+    reconnectOnError: () => true,
+  });
+  client.on('error', (err) => {
+    if (!redisErrorLogged) {
+      redisErrorLogged = true;
+      console.warn(`[redis] ${err.message} (continuing with SQLite + local realtime fallback)`);
+    }
+  });
+  client.on('ready', () => { redisErrorLogged = false; });
+  return client;
+}
+
+let redisConnecting = null;
+
+function ensureRedis() {
+  if (!redis) {
+    redis = makeRedisClient();
+    redis.on('end', () => { redis = null; subscriber = null; redisConnecting = null; });
+    if (redis.status === 'wait') {
+      redisConnecting = redis.connect().catch(() => {});
+    }
+  }
+  return redis;
+}
+
+function getRedis() {
+  const client = ensureRedis();
+  return client && client.status === 'ready' ? client : null;
+}
+
+function redisReady() {
+  return !!getRedis();
+}
+
+function normalizeParam(value) {
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString();
+  }
+  if (typeof value === 'boolean') return value ? 1 : 0;
+  if (value === undefined) return null;
+  return value;
+}
+
+function convertPlaceholders(text, params = []) {
   let sql = String(text);
 
-  // Replace "= ANY($n::int[])" / "= ANY($n)" with a marker so we can expand arrays.
+  // Support both "= ANY($n)" and "IN ($n)" with array params.
   sql = sql.replace(/=\s*ANY\s*\(\s*\$(\d+)(?:::[a-zA-Z\[\]]+)?\s*\)/gi, (_, n) => `IN (__ANY_${n}__)`);
-  // Also handle IN ($n) where param may be an array
   sql = sql.replace(/\bIN\s*\(\s*\$(\d+)\s*\)/gi, (_, n) => `IN (__ANY_${n}__)`);
 
-  // Replace ::timestamptz / ::int / other pg casts
-  sql = sql.replace(/::timestamptz/gi, '');
-  sql = sql.replace(/::int\[\]/gi, '');
-  sql = sql.replace(/::int/gi, '');
-  sql = sql.replace(/::text/gi, '');
-  sql = sql.replace(/::varchar/gi, '');
+  // Strip any leftover PostgreSQL casts.
+  sql = sql.replace(/::timestamptz/gi, '').replace(/::int\[\]/gi, '').replace(/::int/gi, '')
+    .replace(/::text/gi, '').replace(/::varchar/gi, '');
 
-  // ILIKE -> LIKE (MySQL/MariaDB default collation is case-insensitive)
-  sql = sql.replace(/\bILIKE\b/gi, 'LIKE');
-
-  // INTERVAL '7 days' -> INTERVAL 7 DAY (just in case)
-  sql = sql.replace(/INTERVAL\s+'(\d+)\s+days?'/gi, 'INTERVAL $1 DAY');
+  if (!/\$\d+|__ANY_\d+__/.test(sql)) {
+    return { sql, params: params.map(normalizeParam) };
+  }
 
   const outParams = [];
-
   sql = sql.replace(/__ANY_(\d+)__|\$(\d+)/g, (match, anyN, nStr) => {
     const idx = Number(anyN || nStr) - 1;
     if (idx < 0 || idx >= params.length) throw new Error(`Missing SQL parameter $${idx + 1}`);
     const val = params[idx];
-    if (anyN) {
-      // Array expansion for IN (...)
-      if (Array.isArray(val)) {
-        if (val.length === 0) return 'NULL'; // IN (NULL) is always false/unknown, safe for empty set
-        for (const v of val) outParams.push(v);
-        return val.map(() => '?').join(', ');
-      }
-      // Single value fallback
-      outParams.push(val);
-      return '?';
+    if (anyN && Array.isArray(val)) {
+      if (val.length === 0) return 'NULL';
+      for (const v of val) outParams.push(normalizeParam(v));
+      return val.map(() => '?').join(', ');
     }
-    outParams.push(val);
+    outParams.push(normalizeParam(val));
     return '?';
   });
 
@@ -78,51 +125,191 @@ function convertPlaceholders(text, params) {
 }
 
 async function query(text, params = []) {
-  const p = getPool();
+  const db = getSqlite();
   const { sql, params: outParams } = convertPlaceholders(text, params);
-  // Use query() (not execute/prepared) for compatibility with dynamic IN lists and portability.
-  const [result] = await p.query(sql, outParams);
+  const stmt = db.prepare(sql);
+  const returnsRows = /^\s*(SELECT|PRAGMA|WITH)\b/i.test(sql);
 
-  if (Array.isArray(result)) {
-    return { rows: result, rowCount: result.length, insertId: null };
+  if (returnsRows) {
+    const rows = stmt.all(...outParams);
+    return { rows, rowCount: rows.length, insertId: null };
   }
 
+  const info = stmt.run(...outParams);
   return {
     rows: [],
-    rowCount: Number(result.affectedRows || 0),
-    insertId: result.insertId != null ? Number(result.insertId) : null,
-    affectedRows: Number(result.affectedRows || 0),
-    changedRows: Number(result.changedRows || 0),
+    rowCount: Number(info.changes || 0),
+    insertId: info.lastInsertRowid != null ? Number(info.lastInsertRowid) : null,
+    affectedRows: Number(info.changes || 0),
+    changedRows: Number(info.changes || 0),
   };
 }
 
-async function initDb() {
-  const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
-  const p = getPool();
-  // Split on semicolons at end of lines/statements.
-  const statements = schema
-    .split(/;\s*\n/)
-    .map(s => s.trim())
-    .filter(s => s && !s.startsWith('--') && s !== ';');
-
-  for (const stmt of statements) {
-    try {
-      await p.query(stmt);
-    } catch (err) {
-      const msg = String(err && (err.message || err.sqlMessage || ''));
-      const code = String(err && err.code || '');
-      // Ignore "already exists / duplicate" errors for migration-friendly reruns.
-      if (/Duplicate column|Duplicate key name|already exists|check that column\/key exists/i.test(msg)) continue;
-      if (code === 'ER_DUP_FIELDNAME' || code === 'ER_DUP_KEYNAME' || code === 'ER_TABLE_EXISTS_ERROR') continue;
-      // MariaDB may throw different wording for duplicate index
-      if (/ER_DUP_KEYNAME/i.test(code) || /ER_CANT_DROP_FIELD_OR_KEY/i.test(code)) continue;
-      throw err;
-    }
+function ensureColumn(table, column, definition) {
+  const db = getSqlite();
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
   }
 }
 
-async function closeDb() {
-  if (pool) { await pool.end(); pool = null; }
+async function initDb() {
+  const db = getSqlite();
+  const schema = fs.readFileSync(path.join(__dirname, 'schema.sql'), 'utf8');
+  const statements = schema
+    .split(/;\s*\n/)
+    .map((s) => s.trim())
+    .filter((s) => s && !s.startsWith('--'));
+  for (const stmt of statements) db.exec(stmt);
+
+  // Idempotent migrations for any existing SQLite installs
+  ensureColumn('users', 'last_seen', "TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))");
+  ensureColumn('users', 'is_deleted', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn('messages', 'kind', "VARCHAR(20) NOT NULL DEFAULT 'text'");
+  ensureColumn('messages', 'attachment_url', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('messages', 'attachment_name', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('messages', 'attachment_mime', "TEXT NOT NULL DEFAULT ''");
+  ensureColumn('messages', 'attachment_size', 'INTEGER NOT NULL DEFAULT 0');
 }
 
-module.exports = { getPool, query, initDb, closeDb };
+async function initRedis() {
+  const pub = ensureRedis();
+  if (redisConnecting) await redisConnecting;
+  if (!subscriber) {
+    subscriber = makeRedisClient();
+    subscriber.on('message', handleRedisMessage);
+    subscriber.on('ready', () => {
+      subscriber.subscribe(EVENT_CHANNEL, BROADCAST_CHANNEL).catch(() => {});
+    });
+    subscriber.on('end', () => { subscriber = null; });
+    await subscriber.connect().catch(() => {});
+  }
+  logRedisStatus(pub);
+}
+
+function logRedisStatus(pub) {
+  if (pub && pub.status === 'ready') console.log('[redis] connected (sessions cache, presence, pub/sub)');
+  else console.warn('[redis] unavailable; using SQLite + local realtime fallback');
+}
+
+// --- Redis session cache (SQLite sessions remains the durable source of truth) ---
+async function getCachedSession(token) {
+  const r = getRedis();
+  if (!r || !token) return null;
+  try {
+    const raw = await r.get(SESSION_PREFIX + token);
+    return raw ? JSON.parse(raw) : null;
+  } catch { return null; }
+}
+
+function cacheSession(token, userId, expiresAt) {
+  const r = getRedis();
+  if (!r || !token) return;
+  const expiresMs = new Date(expiresAt).getTime();
+  const ttl = Math.ceil((expiresMs - Date.now()) / 1000);
+  if (!Number.isFinite(ttl) || ttl <= 0) return;
+  const uid = Number(userId);
+  r.set(SESSION_PREFIX + token, JSON.stringify({ user_id: uid, expires_at: new Date(expiresMs).toISOString() }), 'EX', ttl).catch(() => {});
+  r.sadd(USER_SESSIONS_PREFIX + uid, token).catch(() => {});
+}
+
+function deleteSession(token, userId = null) {
+  const r = getRedis();
+  if (!r || !token) return;
+  r.del(SESSION_PREFIX + token).catch(() => {});
+  if (userId != null) r.srem(USER_SESSIONS_PREFIX + Number(userId), token).catch(() => {});
+}
+
+function deleteUserSessions(userId) {
+  const r = getRedis();
+  if (!r) return;
+  const uid = Number(userId);
+  const setKey = USER_SESSIONS_PREFIX + uid;
+  r.smembers(setKey).then((tokens) => {
+    if (Array.isArray(tokens) && tokens.length) {
+      r.del(...tokens.map((t) => SESSION_PREFIX + t)).catch(() => {});
+    }
+    r.del(setKey).catch(() => {});
+  }).catch(() => {});
+}
+
+// --- Redis realtime helpers ---
+let eventHandler = () => {};
+function setRedisEventHandler(handler) { eventHandler = handler; }
+function handleRedisMessage(channel, raw) {
+  try {
+    const msg = JSON.parse(raw);
+    if (!msg || msg.origin === INSTANCE_ID) return;
+    eventHandler(channel, msg);
+  } catch {}
+}
+
+function publishEvent(channel, payload) {
+  const r = getRedis();
+  if (!r) return false;
+  r.publish(channel, JSON.stringify({ origin: INSTANCE_ID, ...payload })).catch(() => {});
+  return true;
+}
+
+function markRedisOnline(userId) {
+  const r = getRedis();
+  if (r) r.set(ONLINE_PREFIX + Number(userId), '1', 'EX', 90).catch(() => {});
+}
+
+function markRedisOffline(userId) {
+  const r = getRedis();
+  if (r) r.del(ONLINE_PREFIX + Number(userId)).catch(() => {});
+}
+
+async function getRedisOnlineUserIds() {
+  const r = getRedis();
+  if (!r) return [];
+  const ids = [];
+  let cursor = '0';
+  try {
+    do {
+      const [next, keys] = await r.scan(cursor, 'MATCH', ONLINE_PREFIX + '*', 'COUNT', 100);
+      for (const key of keys) {
+        const id = Number(key.slice(ONLINE_PREFIX.length));
+        if (Number.isFinite(id) && id > 0) ids.push(id);
+      }
+      cursor = next;
+    } while (cursor !== '0');
+  } catch {}
+  return ids;
+}
+
+async function closeDb() {
+  if (sqlite) { try { sqlite.close(); } catch {} sqlite = null; }
+  await Promise.allSettled([
+    redis ? redis.quit() : Promise.resolve(),
+    subscriber ? subscriber.quit() : Promise.resolve(),
+  ]);
+  redis = null;
+  subscriber = null;
+}
+
+module.exports = {
+  INSTANCE_ID,
+  EVENT_CHANNEL,
+  BROADCAST_CHANNEL,
+  DB_PATH,
+  REDIS_HOST,
+  REDIS_PORT,
+  getSqlite,
+  query,
+  initDb,
+  initRedis,
+  closeDb,
+  getRedis,
+  redisReady,
+  setRedisEventHandler,
+  publishEvent,
+  getCachedSession,
+  cacheSession,
+  deleteSession,
+  deleteUserSessions,
+  markRedisOnline,
+  markRedisOffline,
+  getRedisOnlineUserIds,
+};

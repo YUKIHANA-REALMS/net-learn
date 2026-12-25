@@ -1,147 +1,116 @@
 CREATE TABLE IF NOT EXISTS users (
-  id INT AUTO_INCREMENT PRIMARY KEY,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
   username VARCHAR(32) NOT NULL UNIQUE,
   nickname VARCHAR(50) NOT NULL,
   password_hash TEXT NOT NULL,
   pronouns VARCHAR(50) NOT NULL DEFAULT '',
-  bio TEXT,
-  pfp_url TEXT,
-  banner_url TEXT,
+  bio TEXT NOT NULL DEFAULT '',
+  pfp_url TEXT NOT NULL DEFAULT '',
+  banner_url TEXT NOT NULL DEFAULT '',
   theme_pref VARCHAR(20) NOT NULL DEFAULT 'dark',
   status_text VARCHAR(100) NOT NULL DEFAULT 'Learning & building',
-  last_seen TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  is_deleted TINYINT(1) NOT NULL DEFAULT 0,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  last_seen TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  is_deleted INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 
 CREATE TABLE IF NOT EXISTS recovery_answers (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  user_id INT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   question TEXT NOT NULL,
-  answer_hash TEXT NOT NULL,
-  CONSTRAINT fk_recovery_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  answer_hash TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS sessions (
-  id VARCHAR(128) PRIMARY KEY,
-  user_id INT NOT NULL,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  expires_at TIMESTAMP NOT NULL,
-  CONSTRAINT fk_sessions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  id TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  expires_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS chats (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  type VARCHAR(10) NOT NULL,
-  name VARCHAR(80) NULL,
-  created_by INT NULL,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT chk_chats_type CHECK (type IN ('dm','group')),
-  CONSTRAINT fk_chats_created_by FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type VARCHAR(10) NOT NULL CHECK (type IN ('dm','group')),
+  name VARCHAR(80),
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 
 CREATE TABLE IF NOT EXISTS chat_members (
-  chat_id INT NOT NULL,
-  user_id INT NOT NULL,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   role VARCHAR(10) NOT NULL DEFAULT 'member',
-  joined_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  cleared_at TIMESTAMP NULL,
-  pin_hash TEXT NULL,
+  joined_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  cleared_at TEXT DEFAULT NULL,
+  pin_hash TEXT DEFAULT NULL,
   chat_theme VARCHAR(20) NOT NULL DEFAULT 'dark',
-  chat_wallpaper TEXT NULL,
+  chat_wallpaper TEXT NOT NULL DEFAULT '',
   nickname_override VARCHAR(50) NOT NULL DEFAULT '',
-  PRIMARY KEY (chat_id, user_id),
-  CONSTRAINT fk_chat_members_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
-  CONSTRAINT fk_chat_members_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  PRIMARY KEY (chat_id, user_id)
+);
 
 CREATE TABLE IF NOT EXISTS messages (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  chat_id INT NOT NULL,
-  user_id INT NOT NULL,
-  content TEXT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  content TEXT NOT NULL DEFAULT '',
   kind VARCHAR(20) NOT NULL DEFAULT 'text',
-  attachment_url TEXT NULL,
-  attachment_name TEXT NULL,
-  attachment_mime TEXT NULL,
-  attachment_size INT NOT NULL DEFAULT 0,
-  reply_to INT NULL,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  edited_at TIMESTAMP NULL,
-  deleted TINYINT(1) NOT NULL DEFAULT 0,
-  pinned TINYINT(1) NOT NULL DEFAULT 0,
-  CONSTRAINT fk_messages_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
-  CONSTRAINT fk_messages_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT fk_messages_reply FOREIGN KEY (reply_to) REFERENCES messages(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  attachment_url TEXT NOT NULL DEFAULT '',
+  attachment_name TEXT NOT NULL DEFAULT '',
+  attachment_mime TEXT NOT NULL DEFAULT '',
+  attachment_size INTEGER NOT NULL DEFAULT 0,
+  reply_to INTEGER REFERENCES messages(id) ON DELETE SET NULL,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  edited_at TEXT DEFAULT NULL,
+  deleted INTEGER NOT NULL DEFAULT 0,
+  pinned INTEGER NOT NULL DEFAULT 0
+);
 
 CREATE TABLE IF NOT EXISTS reactions (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  message_id INT NOT NULL,
-  user_id INT NOT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   emoji VARCHAR(16) NOT NULL,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE KEY uniq_reaction (message_id, user_id, emoji),
-  CONSTRAINT fk_reactions_message FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
-  CONSTRAINT fk_reactions_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  UNIQUE (message_id, user_id, emoji)
+);
 
 CREATE TABLE IF NOT EXISTS blocks (
-  blocker_id INT NOT NULL,
-  blocked_id INT NOT NULL,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  PRIMARY KEY (blocker_id, blocked_id),
-  CONSTRAINT fk_blocks_blocker FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT fk_blocks_blocked FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  blocker_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  blocked_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  PRIMARY KEY (blocker_id, blocked_id)
+);
 
 CREATE TABLE IF NOT EXISTS reports (
-  id INT AUTO_INCREMENT PRIMARY KEY,
-  reporter_id INT NOT NULL,
-  reported_user_id INT NULL,
-  chat_id INT NULL,
-  message_id INT NULL,
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  reporter_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  reported_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
   reason TEXT NOT NULL,
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT fk_reports_reporter FOREIGN KEY (reporter_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT fk_reports_reported FOREIGN KEY (reported_user_id) REFERENCES users(id) ON DELETE SET NULL,
-  CONSTRAINT fk_reports_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE SET NULL,
-  CONSTRAINT fk_reports_message FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE SET NULL
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
 
 CREATE TABLE IF NOT EXISTS read_state (
-  chat_id INT NOT NULL,
-  user_id INT NOT NULL,
-  last_read_message_id INT NOT NULL DEFAULT 0,
-  PRIMARY KEY (chat_id, user_id),
-  CONSTRAINT fk_read_state_chat FOREIGN KEY (chat_id) REFERENCES chats(id) ON DELETE CASCADE,
-  CONSTRAINT fk_read_state_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  last_read_message_id INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (chat_id, user_id)
+);
 
 CREATE TABLE IF NOT EXISTS follows (
-  follower_id INT NOT NULL,
-  followed_id INT NOT NULL,
-  status VARCHAR(12) NOT NULL DEFAULT 'pending',
-  created_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
-  updated_at TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP,
+  follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  followed_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  status VARCHAR(12) NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','accepted')),
+  created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  updated_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   PRIMARY KEY (follower_id, followed_id),
-  CONSTRAINT chk_follows_status CHECK (status IN ('pending','accepted')),
-  CONSTRAINT chk_follows_not_self CHECK (follower_id <> followed_id),
-  CONSTRAINT fk_follows_follower FOREIGN KEY (follower_id) REFERENCES users(id) ON DELETE CASCADE,
-  CONSTRAINT fk_follows_followed FOREIGN KEY (followed_id) REFERENCES users(id) ON DELETE CASCADE
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+  CHECK (follower_id <> followed_id)
+);
 
-CREATE INDEX idx_follows_followed ON follows(followed_id, status);
-CREATE INDEX idx_follows_follower ON follows(follower_id, status);
-CREATE INDEX idx_messages_chat_created ON messages(chat_id, created_at);
-CREATE INDEX idx_chat_members_user ON chat_members(user_id);
-CREATE INDEX idx_sessions_user ON sessions(user_id);
-
--- migrations for existing installs (safe to fail if already applied)
-ALTER TABLE users ADD COLUMN last_seen TIMESTAMP NULL DEFAULT CURRENT_TIMESTAMP;
-ALTER TABLE users ADD COLUMN is_deleted TINYINT(1) NOT NULL DEFAULT 0;
-ALTER TABLE messages ADD COLUMN kind VARCHAR(20) NOT NULL DEFAULT 'text';
-ALTER TABLE messages ADD COLUMN attachment_url TEXT NULL;
-ALTER TABLE messages ADD COLUMN attachment_name TEXT NULL;
-ALTER TABLE messages ADD COLUMN attachment_mime TEXT NULL;
-ALTER TABLE messages ADD COLUMN attachment_size INT NOT NULL DEFAULT 0;
+CREATE INDEX IF NOT EXISTS idx_follows_followed ON follows(followed_id, status);
+CREATE INDEX IF NOT EXISTS idx_follows_follower ON follows(follower_id, status);
+CREATE INDEX IF NOT EXISTS idx_messages_chat_created ON messages(chat_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_members_user ON chat_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);

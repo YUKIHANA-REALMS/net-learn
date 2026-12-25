@@ -8,7 +8,11 @@ const helmet = require('helmet');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const WebSocket = require('ws');
-const { query, initDb } = require('./db');
+const {
+  query, initDb, initRedis, publishEvent, EVENT_CHANNEL, BROADCAST_CHANNEL,
+  setRedisEventHandler, getCachedSession, cacheSession, deleteSession, deleteUserSessions,
+  markRedisOnline, markRedisOffline, getRedisOnlineUserIds
+} = require('./db');
 
 const app = express();
 const server = http.createServer(app);
@@ -81,8 +85,21 @@ function sanitizeText(s, max=2000) {
   return String(s ?? '').replace(/\0/g, '').trim().slice(0, max);
 }
 
+const USER_BY_ID_SQL = `SELECT u.id, u.username, u.nickname, u.password_hash, u.pronouns, u.bio, u.pfp_url, u.banner_url, u.theme_pref, u.status_text, u.last_seen, u.is_deleted, u.created_at FROM users u WHERE u.id=$1`;
+
 async function getSession(token) {
   if (!token) return null;
+
+  // Fast path: Redis session cache (SQLite sessions table is the durable source of truth).
+  const cached = await getCachedSession(token);
+  if (cached && cached.user_id && new Date(cached.expires_at).getTime() > Date.now()) {
+    const u = await query(USER_BY_ID_SQL, [cached.user_id]);
+    const user = u.rows[0] || null;
+    if (!user || user.is_deleted) return null;
+    return { ...user, token, expires_at: cached.expires_at };
+  }
+  if (cached) deleteSession(token, cached.user_id);
+
   const r = await query(
     `SELECT s.id as token, s.expires_at, u.id, u.username, u.nickname, u.password_hash, u.pronouns, u.bio, u.pfp_url, u.banner_url, u.theme_pref, u.status_text, u.last_seen, u.is_deleted, u.created_at
      FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.expires_at > NOW()`,
@@ -90,7 +107,16 @@ async function getSession(token) {
   );
   const row = r.rows[0] || null;
   if (!row || row.is_deleted) return null;
+  cacheSession(token, row.id, row.expires_at);
   return row;
+}
+
+async function createSession(userId) {
+  const token = makeToken();
+  const expires = nowPlusDays(7);
+  await query(`INSERT INTO sessions (id, user_id, expires_at) VALUES ($1,$2,$3)`, [token, userId, expires]);
+  cacheSession(token, userId, expires);
+  return token;
 }
 
 async function auth(req, res, next) {
@@ -144,8 +170,7 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
     await query(`INSERT INTO recovery_answers (user_id, question, answer_hash) VALUES ($1,$2,$3)`, [user.id, qa.q, answer_hash]);
   }
   // create a personal "Notes" space? no, keep simple. create welcome DM-less state.
-  const token = makeToken();
-  await query(`INSERT INTO sessions (id, user_id, expires_at) VALUES ($1,$2,$3)`, [token, user.id, nowPlusDays(7)]);
+  const token = await createSession(user.id);
   res.json({ token, user: safeUser(user) });
 }));
 
@@ -158,13 +183,13 @@ app.post('/api/auth/login', asyncHandler(async (req, res) => {
   const ok = await bcrypt.compare(password, user.password_hash);
   if (!ok) return res.status(401).json({ error: 'Invalid username or password.' });
   if (user.is_deleted) return res.status(403).json({ error: 'This account has been deleted.' });
-  const token = makeToken();
-  await query(`INSERT INTO sessions (id, user_id, expires_at) VALUES ($1,$2,$3)`, [token, user.id, nowPlusDays(7)]);
+  const token = await createSession(user.id);
   res.json({ token, user: safeUser(user) });
 }));
 
 app.post('/api/auth/logout', auth, asyncHandler(async (req, res) => {
   await query(`DELETE FROM sessions WHERE id=$1`, [req.token]);
+  deleteSession(req.token, req.user.id);
   res.json({ ok: true });
 }));
 
@@ -204,8 +229,8 @@ app.post('/api/auth/recover-login', asyncHandler(async (req, res) => {
   const password_hash = await bcrypt.hash(newPassword, 10);
   await query(`UPDATE users SET password_hash=$1 WHERE id=$2`, [password_hash, user.id]);
   await query(`DELETE FROM sessions WHERE user_id=$1`, [user.id]); // invalidate old sessions
-  const token = makeToken();
-  await query(`INSERT INTO sessions (id, user_id, expires_at) VALUES ($1,$2,$3)`, [token, user.id, nowPlusDays(7)]);
+  deleteUserSessions(user.id);
+  const token = await createSession(user.id);
   res.json({ token, user: safeUser({ ...user, password_hash }), message: 'Password updated.' });
 }));
 
@@ -285,6 +310,7 @@ app.post('/api/users/me/delete', auth, asyncHandler(async (req, res) => {
   removeUploadFile(req.user.banner_url);
   await query(`UPDATE users SET is_deleted=true, nickname='Unknown user', username=$1, pronouns='', bio='', pfp_url='', banner_url='', status_text='', password_hash='deleted', last_seen=NOW() WHERE id=$2`, [`deleted_${req.user.id}`, req.user.id]);
   await query(`DELETE FROM sessions WHERE user_id=$1`, [req.user.id]);
+  deleteUserSessions(req.user.id);
   await query(`DELETE FROM recovery_answers WHERE user_id=$1`, [req.user.id]);
   await query(`DELETE FROM follows WHERE follower_id=$1 OR followed_id=$1`, [req.user.id]);
   emitToUsers([req.user.id], { type: 'force_logout' });
@@ -371,7 +397,7 @@ app.post('/api/follows/:id/request', auth, asyncHandler(async (req, res) => {
     await query(`UPDATE follows SET status='accepted', updated_at=NOW() WHERE follower_id=$1 AND followed_id=$2`, [targetId, req.user.id]);
     await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at)
                  VALUES ($1,$2,'accepted',NOW())
-                 ON DUPLICATE KEY UPDATE status='accepted', updated_at=NOW()`, [req.user.id, targetId]);
+                 ON CONFLICT(follower_id, followed_id) DO UPDATE SET status='accepted', updated_at=NOW()`, [req.user.id, targetId]);
     emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
     emitToUsers([req.user.id], { type: 'follow_accepted', user_id: targetId });
     emitToUsers([req.user.id, targetId], { type: 'chats_changed' });
@@ -381,7 +407,7 @@ app.post('/api/follows/:id/request', auth, asyncHandler(async (req, res) => {
   const status = reverseStatus === 'accepted' ? 'accepted' : 'pending';
   await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at)
                VALUES ($1,$2,$3,NOW())
-               ON DUPLICATE KEY UPDATE status=VALUES(status), updated_at=NOW()`, [req.user.id, targetId, status]);
+               ON CONFLICT(follower_id, followed_id) DO UPDATE SET status=excluded.status, updated_at=NOW()`, [req.user.id, targetId, status]);
 
   if (status === 'accepted') {
     emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
@@ -500,7 +526,7 @@ app.get('/api/users/search', auth, asyncHandler(async (req, res) => {
 app.post('/api/users/:id/block', auth, asyncHandler(async (req, res) => {
   const targetId = Number(req.params.id);
   if (!targetId || targetId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
-  await query(`INSERT IGNORE INTO blocks (blocker_id, blocked_id) VALUES ($1,$2)`, [req.user.id, targetId]);
+  await query(`INSERT OR IGNORE INTO blocks (blocker_id, blocked_id) VALUES ($1,$2)`, [req.user.id, targetId]);
   res.json({ ok: true });
 }));
 
@@ -601,7 +627,7 @@ app.post('/api/chats/dm', auth, asyncHandler(async (req, res) => {
   const c = await query(`INSERT INTO chats (type, created_by) VALUES ('dm', $1)`, [req.user.id]);
   const chatId = c.insertId;
   await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member'), ($1,$3,'member')`, [chatId, req.user.id, targetId]);
-  await query(`INSERT IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2), ($1,$3)`, [chatId, req.user.id, targetId]);
+  await query(`INSERT OR IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2), ($1,$3)`, [chatId, req.user.id, targetId]);
   emitToUsers([req.user.id, targetId], { type: 'chats_changed' });
   res.json({ chat_id: chatId, existing: false });
 }));
@@ -614,13 +640,13 @@ app.post('/api/chats/group', auth, asyncHandler(async (req, res) => {
   const c = await query(`INSERT INTO chats (type, name, created_by) VALUES ('group', $1, $2)`, [name, req.user.id]);
   const chatId = c.insertId;
   await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'owner')`, [chatId, req.user.id]);
-  await query(`INSERT IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2)`, [chatId, req.user.id]);
+  await query(`INSERT OR IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2)`, [chatId, req.user.id]);
   let added = 0;
   for (const id of memberIds) {
     const exists = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [id]);
     if (exists.rowCount && await canTalk(req.user.id, id)) {
-      await query(`INSERT IGNORE INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member')`, [chatId, id]);
-      await query(`INSERT IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2)`, [chatId, id]);
+      await query(`INSERT OR IGNORE INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member')`, [chatId, id]);
+      await query(`INSERT OR IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2)`, [chatId, id]);
       added++;
     }
   }
@@ -722,7 +748,7 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   const prevRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, req.user.id]);
   const oldMax = Number(prevRead.rows[0]?.last_read_message_id || 0);
   await query(`INSERT INTO read_state (chat_id, user_id, last_read_message_id) VALUES ($1,$2, COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=$1),0))
-               ON DUPLICATE KEY UPDATE last_read_message_id=GREATEST(last_read_message_id, VALUES(last_read_message_id))`, [chatId, req.user.id]);
+               ON CONFLICT(chat_id,user_id) DO UPDATE SET last_read_message_id=MAX(read_state.last_read_message_id, excluded.last_read_message_id)`, [chatId, req.user.id]);
   const curRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, req.user.id]);
   if (Number(curRead.rows[0]?.last_read_message_id || 0) > oldMax) {
     const members = (await getChatMemberIds(chatId)).filter(id => id !== req.user.id);
@@ -849,7 +875,7 @@ app.post('/api/messages/:id/reactions', auth, asyncHandler(async (req, res) => {
   if (existing.rowCount) {
     await query(`DELETE FROM reactions WHERE id=$1`, [existing.rows[0].id]);
   } else {
-    await query(`INSERT IGNORE INTO reactions (message_id, user_id, emoji) VALUES ($1,$2,$3)`, [id, req.user.id, emoji]);
+    await query(`INSERT OR IGNORE INTO reactions (message_id, user_id, emoji) VALUES ($1,$2,$3)`, [id, req.user.id, emoji]);
   }
   const members = await getChatMemberIds(msg.chat_id);
   for (const uid of members) {
@@ -927,15 +953,49 @@ app.post('/api/chats/:id/wallpaper', auth, upload.single('wallpaper'), asyncHand
   res.json({ ok: true, wallpaper: url });
 }));
 
-// --- websocket ---
+// --- websocket (local sockets + Redis pub/sub for cross-process realtime) ---
 const socketsByUser = new Map(); // userId -> Set(ws)
 
-function getOnlineUserIds() {
-  return Array.from(socketsByUser.keys()).map(Number);
+function wsSend(ws, data) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
 }
-function broadcastPresence(userId, online, lastSeen) {
-  const payload = JSON.stringify({ type: 'presence', user_id: Number(userId), online: !!online, last_seen: lastSeen || new Date().toISOString() });
+
+function emitLocalToUsers(userIds, data) {
+  for (const uid of userIds) {
+    const set = socketsByUser.get(Number(uid));
+    if (!set) continue;
+    for (const ws of set) wsSend(ws, data);
+  }
+}
+
+function emitLocalBroadcast(data) {
+  const payload = JSON.stringify(data);
   wss.clients.forEach(ws => { if (ws.readyState === WebSocket.OPEN) ws.send(payload); });
+}
+
+function emitToUsers(userIds, data) {
+  const ids = [...new Set(userIds.map(Number))];
+  emitLocalToUsers(ids, data);
+  // Redis pub/sub carries the event to any other app processes; remote handlers
+  // ignore our own INSTANCE_ID so local clients never receive duplicates.
+  publishEvent(EVENT_CHANNEL, { targets: ids, data });
+}
+
+function broadcastPresence(userId, online, lastSeen) {
+  const data = { type: 'presence', user_id: Number(userId), online: !!online, last_seen: lastSeen || new Date().toISOString() };
+  emitLocalBroadcast(data);
+  publishEvent(BROADCAST_CHANNEL, { data });
+}
+
+setRedisEventHandler((channel, msg) => {
+  if (channel === EVENT_CHANNEL && Array.isArray(msg.targets)) emitLocalToUsers(msg.targets, msg.data);
+  else if (channel === BROADCAST_CHANNEL) emitLocalBroadcast(msg.data);
+});
+
+async function getOnlineUserIds() {
+  const local = Array.from(socketsByUser.keys()).map(Number);
+  const remote = await getRedisOnlineUserIds();
+  return [...new Set([...local, ...remote])];
 }
 
 async function getMessagePayload(messageId, viewerId = null) {
@@ -976,23 +1036,13 @@ async function emitMessageUpdate(messageId) {
   }
 }
 
-function wsSend(ws, data) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(data));
-}
-function emitToUsers(userIds, data) {
-  for (const uid of userIds) {
-    const set = socketsByUser.get(Number(uid));
-    if (!set) continue;
-    for (const ws of set) wsSend(ws, data);
-  }
-}
-
-wss.on('connection', (ws, req, user) => {
+wss.on('connection', async (ws, req, user) => {
   ws.userId = user.id;
   ws.isAlive = true;
   if (!socketsByUser.has(user.id)) socketsByUser.set(user.id, new Set());
   socketsByUser.get(user.id).add(ws);
-  wsSend(ws, { type: 'hello', user: safeUser(user), online_user_ids: getOnlineUserIds() });
+  markRedisOnline(user.id);
+  wsSend(ws, { type: 'hello', user: safeUser(user), online_user_ids: await getOnlineUserIds() });
   broadcastPresence(user.id, true, new Date().toISOString());
   query(`UPDATE users SET last_seen=NOW() WHERE id=$1`, [user.id]).catch(() => {});
 
@@ -1016,7 +1066,7 @@ wss.on('connection', (ws, req, user) => {
       const oldMax = Number(prevRead.rows[0]?.last_read_message_id || 0);
       await query(`INSERT INTO read_state (chat_id, user_id, last_read_message_id)
                    VALUES ($1,$2, COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=$1),0))
-                   ON DUPLICATE KEY UPDATE last_read_message_id=GREATEST(last_read_message_id, VALUES(last_read_message_id))`, [chatId, user.id]);
+                   ON CONFLICT(chat_id,user_id) DO UPDATE SET last_read_message_id=MAX(read_state.last_read_message_id, excluded.last_read_message_id)`, [chatId, user.id]);
       const curRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, user.id]);
       if (Number(curRead.rows[0]?.last_read_message_id || 0) > oldMax) {
         const members = await getChatMemberIds(chatId);
@@ -1028,6 +1078,7 @@ wss.on('connection', (ws, req, user) => {
     const set = socketsByUser.get(user.id);
     if (set) { set.delete(ws); if (set.size === 0) socketsByUser.delete(user.id); }
     if (!socketsByUser.has(user.id)) {
+      markRedisOffline(user.id);
       try {
         await query(`UPDATE users SET last_seen=NOW() WHERE id=$1`, [user.id]);
         broadcastPresence(user.id, false, new Date().toISOString());
@@ -1041,6 +1092,7 @@ const wsPing = setInterval(() => {
     if (!ws.isAlive) return ws.terminate();
     ws.isAlive = false;
     ws.ping();
+    if (ws.userId) markRedisOnline(ws.userId);
   });
 }, 30000);
 wss.on('close', () => clearInterval(wsPing));
@@ -1086,6 +1138,7 @@ app.use((err, req, res, next) => {
 
 async function start() {
   await initDb();
+  await initRedis();
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`NetLearn running on http://0.0.0.0:${PORT}`);
   });
