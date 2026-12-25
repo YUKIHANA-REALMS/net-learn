@@ -138,7 +138,6 @@ find_free_port() {
 
 random_secret() {
   if have_cmd openssl; then openssl rand -hex 24; return; fi
-  if have_cmd node; then node -e "console.log(require('crypto').randomBytes(24).toString('hex'))"; return; fi
   tr -dc 'a-f0-9' </dev/urandom 2>/dev/null | head -c 48
 }
 
@@ -181,64 +180,34 @@ read_redis_port() {
   fi
 }
 
-ensure_node() {
-  if have_cmd node && have_cmd npm; then
-    local major
-    major="$(node -v | sed 's/v//' | cut -d. -f1)"
-    if [[ "$major" -ge 18 ]]; then
-      log "Node.js $(node -v) detected"
-      return 0
-    fi
-    warn "Node.js $(node -v) is too old (need 18+)."
-  fi
-  return 1
-}
-
 install_packages() {
   local mgr="$1"
   step "Installing system packages"
   case "$mgr" in
     apt)
       run_root apt-get update -y
-      run_root apt-get install -y curl ca-certificates openssl git lsof procps iproute2 redis-server python3 make g++
-      if ! ensure_node; then
-        info "Installing Node.js 20.x (NodeSource)..."
-        if curl -fsSL https://deb.nodesource.com/setup_20.x | run_root bash -; then
-          run_root apt-get install -y nodejs
-        else
-          warn "NodeSource setup failed; falling back to distro nodejs/npm."
-          run_root apt-get install -y nodejs npm || run_root apt-get install -y nodejs
-        fi
-      fi
+      run_root apt-get install -y curl ca-certificates openssl git lsof procps iproute2 redis-server python3 gcc make g++
       ;;
     dnf|yum)
-      run_root "$mgr" install -y curl ca-certificates openssl git lsof procps-ng iproute redis python3 make gcc gcc-c++
-      if ! ensure_node; then
-        curl -fsSL https://rpm.nodesource.com/setup_20.x | run_root bash - || true
-        run_root "$mgr" install -y nodejs npm || run_root "$mgr" install -y nodejs
-      fi
+      run_root "$mgr" install -y curl ca-certificates openssl git lsof procps-ng iproute redis python3 gcc gcc-c++ make
       ;;
     apk)
-      run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 redis python3 make g++ nodejs npm
+      run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 redis python3 gcc g++ make
       ;;
     pacman)
-      run_root pacman -Sy --noconfirm curl ca-certificates openssl git lsof procps-ng iproute2 redis python3 make gcc nodejs npm || true
+      run_root pacman -Sy --noconfirm curl ca-certificates openssl git lsof procps-ng iproute2 redis python3 gcc make || true
       ;;
     *)
-      err "Unsupported package manager. Install manually: Node.js 18+, redis-server, git, curl, openssl, python3, make, g++."
+      err "Unsupported package manager. Install manually: redis-server, git, curl, openssl, python3."
       exit 1
       ;;
   esac
 
-  if ! have_cmd node || ! have_cmd npm; then
-    err "Node.js/npm installation failed. Please install Node.js 18+ and re-run."
-    exit 1
-  fi
   if ! have_cmd redis-server || ! have_cmd redis-cli; then
     err "Redis installation failed. Please install redis-server and re-run."
     exit 1
   fi
-  log "Packages ready (Node.js $(node -v), Redis $(redis-server --version | awk '{print $3}'))"
+  log "Packages ready (Redis $(redis-server --version | awk '{print $3}'))"
 }
 
 redis_ping() {
@@ -367,26 +336,57 @@ REDIS_HOST=127.0.0.1
 REDIS_PORT=${redis_port}
 DB_PORT=${redis_port}
 SESSION_SECRET=${secret}
-NODE_ENV=production
-TRUST_PROXY=1
+RUST_LOG=info
 ENV
   chmod 600 "$env_file" 2>/dev/null || true
   log ".env configured (app:${app_port} redis:${redis_port})"
 }
 
-install_node_deps() {
-  step "Installing Node.js dependencies"
+prepare_server_binary() {
+  step "Preparing NetLearn Rust server"
   cd "$APP_DIR"
-  if ! npm install --omit=dev >/tmp/netlearn-npm.log 2>&1; then
-    warn "npm install --omit=dev failed; retrying with npm install..."
-    tail -n 20 /tmp/netlearn-npm.log || true
-    if ! npm install >>/tmp/netlearn-npm.log 2>&1; then
-      err "npm install failed. Last lines:"
-      tail -n 40 /tmp/netlearn-npm.log || true
+  mkdir -p "$APP_DIR/bin"
+  local arch binary prebuilt
+  arch="$(uname -m)"
+  binary="$APP_DIR/bin/netlearn-server"
+  prebuilt="$APP_DIR/bin/prebuilt/netlearn-server-${arch}.gz"
+
+  if [[ -f "$prebuilt" ]]; then
+    if ! have_cmd gzip; then
+      err "gzip is required to unpack the prebuilt server binary."
       return 1
     fi
+    gzip -dc "$prebuilt" > "$binary.tmp" && mv "$binary.tmp" "$binary" && chmod +x "$binary"
+    log "Using prebuilt Rust server binary (${arch})"
+    return 0
   fi
-  log "Dependencies installed"
+
+  export PATH="$HOME/.cargo/bin:$PATH"
+  if ! have_cmd cargo; then
+    info "No prebuilt binary for ${arch}; installing Rust toolchain (one-time)..."
+    if have_cmd curl; then
+      curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs -o /tmp/netlearn-rustup.sh || true
+      if [[ -f /tmp/netlearn-rustup.sh ]]; then
+        sh /tmp/netlearn-rustup.sh -y --default-toolchain stable --profile minimal >/tmp/netlearn-rustup.log 2>&1 || true
+        export PATH="$HOME/.cargo/bin:$PATH"
+      fi
+    fi
+  fi
+
+  if have_cmd cargo; then
+    info "Building Rust server (release). This may take a few minutes..."
+    if cargo build --release >/tmp/netlearn-cargo.log 2>&1; then
+      cp "$APP_DIR/target/release/netlearn-server" "$binary"
+      chmod +x "$binary"
+      log "Built Rust server binary"
+      return 0
+    fi
+    warn "Cargo build failed. Last lines:"
+    tail -n 40 /tmp/netlearn-cargo.log || true
+  fi
+
+  err "No runnable NetLearn server binary for architecture ${arch}. Provide ${prebuilt} or install Rust 1.75+ and retry."
+  return 1
 }
 
 stop_app_process() {
@@ -404,6 +404,7 @@ stop_app_process() {
     rm -f "$pidfile"
   fi
   if have_cmd pkill; then
+    pkill -f "${APP_DIR}/bin/netlearn-server" 2>/dev/null || true
     pkill -f "${APP_DIR}/server/index.js" 2>/dev/null || true
   fi
 }
@@ -412,7 +413,11 @@ start_app_process() {
   stop_app_process
   cd "$APP_DIR"
   mkdir -p "$APP_DIR/logs"
-  nohup node server/index.js >> "$APP_DIR/logs/app.log" 2>&1 &
+  if [[ ! -x "$APP_DIR/bin/netlearn-server" ]]; then
+    err "Server binary missing at $APP_DIR/bin/netlearn-server"
+    return 1
+  fi
+  nohup "$APP_DIR/bin/netlearn-server" >> "$APP_DIR/logs/app.log" 2>&1 &
   echo $! > "$APP_DIR/.netlearn.pid"
   sleep 2
   if kill -0 "$(cat "$APP_DIR/.netlearn.pid" 2>/dev/null)" 2>/dev/null; then
@@ -425,20 +430,19 @@ start_app_process() {
 }
 
 install_systemd_service() {
-  local node_bin; node_bin="$(command -v node)"
   cat > "/tmp/${SERVICE_NAME}.service" <<SERVICE
 [Unit]
-Description=NetLearn Chat App (SQLite + Redis)
+Description=NetLearn Chat App (Rust + SQLite + Redis)
 After=network.target
 Wants=network.target
 
 [Service]
 Type=simple
 WorkingDirectory=${APP_DIR}
-ExecStart=${node_bin} server/index.js
+ExecStart=${APP_DIR}/bin/netlearn-server
 Restart=always
 RestartSec=3
-Environment=NODE_ENV=production
+Environment=RUST_LOG=info
 User=root
 Group=root
 NoNewPrivileges=true
@@ -513,7 +517,7 @@ start_app() {
     info "No systemd detected (or not root for service install). Using background process mode."
     start_app_process
     warn "In proot/docker without systemd, the app won't auto-start after reboot."
-    info "Start manually: cd $APP_DIR && npm start"
+    info "Start manually: cd $APP_DIR && ./bin/netlearn-server"
   fi
 }
 
@@ -568,7 +572,7 @@ print_summary() {
   if [[ "$HAS_SYSTEMD" == "true" ]] && is_root; then
     printf '%s\n' "${DIM}  Manage: systemctl status|restart|logs -u ${SERVICE_NAME}${RESET}"
   else
-    printf '%s\n' "${DIM}  Manage: cd ${APP_DIR} && npm start${RESET}"
+    printf '%s\n' "${DIM}  Manage: cd ${APP_DIR} && ./bin/netlearn-server${RESET}"
     printf '%s\n' "${DIM}  Logs:   tail -f ${APP_DIR}/logs/app.log${RESET}"
   fi
   hr
@@ -627,7 +631,7 @@ do_install() {
 
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
   write_env_file "$app_port" "$redis_port"
-  install_node_deps || exit 1
+  prepare_server_binary || exit 1
   open_firewall "$app_port"
   start_app || exit 1
   health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
@@ -675,7 +679,7 @@ do_update() {
   install_packages "$mgr"
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
   write_env_file "$app_port" "$redis_port" "$secret"
-  install_node_deps || exit 1
+  prepare_server_binary || exit 1
   start_app || exit 1
   health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
   start_cloudflared || true
@@ -700,7 +704,7 @@ do_reinstall() {
 
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
   write_env_file "$app_port" "$redis_port" "$secret"
-  install_node_deps || exit 1
+  prepare_server_binary || exit 1
   open_firewall "$app_port"
   start_app || exit 1
   health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
@@ -722,7 +726,7 @@ do_fix() {
   fi
 
   local mgr; mgr="$(detect_pkg_mgr)"
-  if ! have_cmd node || ! have_cmd redis-server || ! have_cmd redis-cli; then
+  if ! have_cmd redis-server || ! have_cmd redis-cli; then
     install_packages "$mgr"
   fi
 
@@ -745,7 +749,7 @@ do_fix() {
 
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
   write_env_file "$app_port" "$redis_port" "$secret"
-  install_node_deps || exit 1
+  prepare_server_binary || exit 1
   start_app || exit 1
   health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
   start_cloudflared || true
@@ -788,7 +792,7 @@ do_factory_reset() {
 
   write_env_file "$app_port" "$redis_port" ""
   start_redis "$redis_port" || { err "Redis failed to start. Check ${REDIS_LOG}"; exit 1; }
-  install_node_deps || exit 1
+  prepare_server_binary || exit 1
   start_app || exit 1
   health_check "$app_port" || { err "App is not responding on port ${app_port}. Check ${APP_DIR}/logs/app.log"; exit 1; }
   start_cloudflared || true

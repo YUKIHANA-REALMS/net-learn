@@ -9,3 +9,6 @@ npm-debug.log*
 data/
 logs/
 .netlearn.pid
+target/
+bin/netlearn-server
+bin/netlearn-server.tmp

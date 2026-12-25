@@ -1,21 +1,20 @@
 # NetLearn (Coding Learning Platform + Real-time Chat)
 
-NetLearn looks like a coding learning platform on the public homepage, but after login it opens a real-time chat workspace (DMs + groups) built with Node.js, Express, WebSockets, **SQLite** (durable storage), and **Redis** (session cache, presence, realtime pub/sub).
+NetLearn is a coding-learning community with beginner-friendly practice games and a real-time chat workspace (DMs + groups). The server is written in **Rust** (Axum + Tokio) with **SQLite** for durable storage and **Redis** for session cache, presence, and cross-process realtime pub/sub. The frontend is static HTML/CSS/JS served by the same Rust binary, so there is no Node.js runtime load in production.
 
 ## Features
 
-- Public landing page styled as a coding-learning platform
-- Login/Register modal (username, nickname, password, recovery questions)
-- Password recovery using recovery questions/answers
-- Real-time chat via WebSocket (DMs and groups)
-- Session closes on browser tab close (sessionStorage) so users must re-login
-- Discord-style layout: left sidebar (DMs/groups), chat area, profile bar + settings
-- Chat management (3-dot menu): clear chat, lock/unlock with 4-digit PIN, chat theme (dark/light/custom image), user management
-- User management: block, report, friend nickname override
-- Message actions (right-click or long-press): reply, react, pin/unpin, edit, delete
-- Profile settings: avatar, banner, nickname, pronouns, bio, status, theme
-- Account/privacy settings: change password, blocked users list
-- Responsive/minimal dark UI (black/white base, red/yellow/green for status actions)
+- Public landing page with login/register, recovery questions, and password recovery
+- **Learning games** on Home: beginner Python, JavaScript, HTML, and CSS quiz games with explanations, scoring, XP, best scores, and replay
+- Real-time chat via WebSocket (DMs and groups) with presence indicators
+- Friends and follow requests (accepted mutual follows appear in Friends)
+- Session closes on browser tab close (sessionStorage) so users re-login when reopening
+- Responsive UI with a compact mobile bottom nav and composer that sits flush above it
+- Chat management: clear chat, lock/unlock with 4-digit PIN, themes, custom wallpapers, nickname overrides
+- Message actions: reply, react, pin/unpin, edit, delete, attachments, and shared locations
+- User management: block, unblock, report
+- Profile settings: avatar, banner, nickname, pronouns, bio, status, theme, password change, account deletion
+- Lightweight Rust server: one binary, SQLite WAL storage, Redis optional fallback to local realtime
 
 ## Quick Install (VPS / proot / Docker)
 
@@ -32,11 +31,11 @@ bash install.sh
 The interactive menu supports:
 - **Install** — fresh setup with automatic port selection
 - **Update** — pull latest code and restart
-- **Reinstall** — repair packages, Redis, `.env`, dependencies, and service while keeping SQLite data
-- **Fix** — auto-repair common port/Redis/dependency/permission issues
+- **Reinstall** — repair packages, Redis, `.env`, binary, and service while keeping SQLite data
+- **Fix** — auto-repair common port/Redis/permissions/binary issues
 - **Factory reset** — erase all users/chats/uploads and start clean (asks for `RESET`)
 - **Delete** — remove service, app files, and optionally the SQLite database
-- **Status** — show detected environment, ports, and health
+- **Status** — show detected environment, ports, binary health, and tunnel state
 
 Direct commands also work: `bash install.sh install|update|reinstall|fix|factory-reset|delete|status`.
 
@@ -47,26 +46,45 @@ Environment support:
 - Docker containers with or without systemd
 
 The installer will:
-- install Node.js 18+ and Redis when missing (plus build tools for `better-sqlite3` if needed)
+- install required system packages (Redis, curl, openssl, git, Python, and compilers only for source builds)
+- unpack the prebuilt Rust binary for `x86_64` (`bin/prebuilt/netlearn-server-x86_64.gz`) or build from source with Cargo when no prebuilt binary matches the host
 - pick free ports (defaults: app `8000`, Redis `8001`)
 - start Redis on the selected port (systemd unit or background process in proot)
 - create `.env` with `DB_PATH` and Redis settings
-- install npm dependencies
 - create/start a `systemd` service when available, or run as a managed background process otherwise
 - print the app URL
 
 ## Manual Run (for development)
 
-1. Create `.env` from `.env.example` and set `DB_PATH` and Redis host/port.
-2. Ensure Redis is running and accessible.
-3. Install deps and start:
+1. Install Rust (1.75+) and ensure Redis is running.
+2. Create `.env` from `.env.example` and set `DB_PATH` and Redis host/port.
+3. Build and start:
 
 ```bash
-npm install
-npm start
+cargo build --release
+./target/release/netlearn-server
 ```
 
-SQLite creates `data/netlearn.sqlite` automatically on first start. Sessions are stored durably in SQLite and cached in Redis; if Redis is temporarily unavailable, the app falls back to SQLite + local WebSocket delivery.
+Or use `bash install.sh fix` which builds and manages the binary for you.
+
+SQLite creates `data/netlearn.sqlite` automatically on first start. Sessions are stored durably in SQLite and cached in Redis; if Redis is temporarily unavailable, the app falls back to SQLite + local WebSocket delivery while reconnecting in the background.
+
+## Configuration
+
+```env
+PORT=8000
+DB_PATH=./data/netlearn.sqlite
+REDIS_HOST=127.0.0.1
+REDIS_PORT=8001
+SESSION_SECRET=change_this_to_a_long_random_secret
+RUST_LOG=info
+```
+
+- App port default: `8000` (auto-fallback if busy)
+- Redis port default: `8001` (auto-fallback if busy; `DB_PORT` is kept as a legacy alias)
+- SQLite database default: `data/netlearn.sqlite`
+- Uploads are stored in `public/uploads/`
+- WebSockets are served by the same server at `/ws?token=...`
 
 ## Cloudflare Tunnel
 
@@ -78,12 +96,9 @@ http://127.0.0.1:8000
 
 (or whichever app port `install.sh` selected). WebSockets are served on the same port (`/ws`).
 
-In proot/no-systemd environments, `cloudflared service install <token>` installs a SysV script that may not stay running. `install.sh` detects `/etc/cloudflared/token` (or `/etc/cloudflared/config.yml`) and restarts the tunnel in background mode after the app is healthy. If the browser shows `502 Bad Gateway`, run `bash install.sh status` to confirm the app's health/port and check `logs/cloudflared.log`; make sure your tunnel's public hostname is routed to that same app port.
+In proot/no-systemd environments, `cloudflared service install <token>` installs a SysV script that may not stay running. `install.sh` detects `/etc/cloudflared/token` (or `/etc/cloudflared/config.yml`) and restarts the tunnel in background mode after the app is healthy. If the browser shows `502 Bad Gateway`, run `bash install.sh status` to confirm the app's health/port and check `logs/cloudflared.log`; make sure your tunnel's public hostname is routed to that app port.
 
 ## Notes
 
-- App port default: `8000` (auto-fallback if busy)
-- Redis port default: `8001` (auto-fallback if busy; `DB_PORT` is kept as a legacy alias)
-- SQLite database default: `data/netlearn.sqlite`
-- Uploads are stored in `public/uploads/`
+- The production runtime has no Node.js dependency; Node is only used by development test scripts.
 - For production, run behind HTTPS (Cloudflare Tunnel is fine).
