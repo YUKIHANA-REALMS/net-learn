@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="/css/app.css?v=17" />
+  <link rel="stylesheet" href="/css/app.css?v=18" />
 </head>
 <body class="theme-dark">
   <div class="app" id="app">
@@ -206,6 +206,16 @@
           <button class="btn btn-ghost-dark btn-small" id="homeNotificationsBtn">Open notifications</button>
         </div>
       </div>
+      <div class="home-panel games-panel">
+        <div class="home-panel-head">
+          <div>
+            <h3>Learning games</h3>
+            <p class="muted small games-sub">Learn to code with quick, beginner-friendly challenges.</p>
+          </div>
+          <span class="games-badge">4 games</span>
+        </div>
+        <div class="games-grid" id="gamesGrid"></div>
+      </div>
       <div class="home-panel">
         <div class="home-panel-head">
           <h3>Quick start</h3>
@@ -284,7 +294,7 @@
 
     <!-- Bottom navigation -->
     <nav class="bottom-nav" id="bottomNav" aria-label="Main navigation">
-      <button class="bottom-nav-item" data-nav="home" aria-label="Home" aria-pressed="false">
+      <button class="bottom-nav-item active" data-nav="home" aria-label="Home" aria-pressed="true">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>
         <span>Home</span>
       </button>
@@ -292,7 +302,7 @@
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
         <span>Chats</span>
       </button>
-      <button class="bottom-nav-item active" data-nav="friends" aria-label="Friends" aria-pressed="true">
+      <button class="bottom-nav-item" data-nav="friends" aria-label="Friends" aria-pressed="false">
         <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
         <span>Friends</span>
       </button>
@@ -499,6 +509,30 @@
 
   <div class="toast-wrap" id="toastWrap"></div>
 
-  <script src="/js/app.js?v=17"></script>
+  <!-- Coding learning game overlay -->
+  <div class="game-overlay" id="gameOverlay" aria-hidden="true">
+    <div class="game-modal" role="dialog" aria-modal="true" aria-labelledby="gameTitle">
+      <div class="game-modal-head">
+        <div class="game-modal-title-wrap">
+          <span class="game-lang-badge" id="gameLangBadge">PY</span>
+          <div>
+            <h3 id="gameTitle">Learning game</h3>
+            <span class="game-subtitle" id="gameSubtitle"></span>
+          </div>
+        </div>
+        <button class="icon-btn" id="gameCloseBtn" aria-label="Close game">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="6" y1="6" x2="18" y2="18"/><line x1="18" y1="6" x2="6" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="game-progress-row">
+        <div class="game-progress-track"><div class="game-progress-fill" id="gameProgressFill"></div></div>
+        <span class="game-progress-text" id="gameProgressText">0 / 0</span>
+      </div>
+      <div class="game-body" id="gameBody"></div>
+    </div>
+  </div>
+
+  <script src="/js/games.js?v=1"></script>
+  <script src="/js/app.js?v=18"></script>
 </body>
 </html>

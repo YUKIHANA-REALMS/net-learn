@@ -23,7 +23,7 @@
     profileCache: new Map(),
     followRequests: [],
     recording: null,
-    currentView: 'friends',
+    currentView: 'home',
   };
 
   // --- Elements ---
@@ -1956,7 +1956,7 @@
     connectWs();
     await loadChats();
     renderProfilePage();
-    showView('friends');
+    showView('home');
   }
 
   // chat theme applied in updateChatHeader()
