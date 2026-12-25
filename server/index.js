@@ -84,7 +84,8 @@ function sanitizeText(s, max=2000) {
 async function getSession(token) {
   if (!token) return null;
   const r = await query(
-    `SELECT s.id as token, s.expires_at, u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.expires_at > NOW()`,
+    `SELECT s.id as token, s.expires_at, u.id, u.username, u.nickname, u.password_hash, u.pronouns, u.bio, u.pfp_url, u.banner_url, u.theme_pref, u.status_text, u.last_seen, u.is_deleted, u.created_at
+     FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.id=$1 AND s.expires_at > NOW()`,
     [token]
   );
   const row = r.rows[0] || null;
@@ -132,10 +133,11 @@ app.post('/api/auth/register', asyncHandler(async (req, res) => {
   if (exists.rowCount) return res.status(409).json({ error: 'Username already taken.' });
 
   const password_hash = await bcrypt.hash(password, 10);
-  const u = await query(
-    `INSERT INTO users (username, nickname, password_hash) VALUES ($1,$2,$3) RETURNING *`,
+  const ins = await query(
+    `INSERT INTO users (username, nickname, password_hash) VALUES ($1,$2,$3)`,
     [username, nickname, password_hash]
   );
+  const u = await query(`SELECT * FROM users WHERE id=$1`, [ins.insertId]);
   const user = u.rows[0];
   for (const qa of cleanQ) {
     const answer_hash = await bcrypt.hash(qa.a.toLowerCase(), 10);
@@ -218,24 +220,27 @@ app.put('/api/users/me', auth, asyncHandler(async (req, res) => {
   const bio = sanitizeText(req.body.bio, 280);
   const status_text = sanitizeText(req.body.status_text, 100);
   const theme_pref = ['dark','light'].includes(req.body.theme_pref) ? req.body.theme_pref : (req.user.theme_pref || 'dark');
-  const r = await query(
-    `UPDATE users SET nickname=$1, pronouns=$2, bio=$3, status_text=$4, theme_pref=$5 WHERE id=$6 RETURNING *`,
+  await query(
+    `UPDATE users SET nickname=$1, pronouns=$2, bio=$3, status_text=$4, theme_pref=$5 WHERE id=$6`,
     [nickname, pronouns, bio, status_text, theme_pref, req.user.id]
   );
+  const r = await query(`SELECT * FROM users WHERE id=$1`, [req.user.id]);
   res.json({ user: safeUser(r.rows[0]) });
 }));
 
 app.post('/api/users/me/avatar', auth, upload.single('avatar'), asyncHandler(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   const url = `/uploads/${req.file.filename}`;
-  const r = await query(`UPDATE users SET pfp_url=$1 WHERE id=$2 RETURNING *`, [url, req.user.id]);
+  await query(`UPDATE users SET pfp_url=$1 WHERE id=$2`, [url, req.user.id]);
+  const r = await query(`SELECT * FROM users WHERE id=$1`, [req.user.id]);
   res.json({ user: safeUser(r.rows[0]) });
 }));
 
 app.post('/api/users/me/banner', auth, upload.single('banner'), asyncHandler(async (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   const url = `/uploads/${req.file.filename}`;
-  const r = await query(`UPDATE users SET banner_url=$1 WHERE id=$2 RETURNING *`, [url, req.user.id]);
+  await query(`UPDATE users SET banner_url=$1 WHERE id=$2`, [url, req.user.id]);
+  const r = await query(`SELECT * FROM users WHERE id=$1`, [req.user.id]);
   res.json({ user: safeUser(r.rows[0]) });
 }));
 
@@ -313,9 +318,9 @@ async function followRelation(meId, otherId) {
 async function followCounts(userId) {
   const r = await query(`
     SELECT
-      (SELECT COUNT(*)::int FROM follows f JOIN users u ON u.id=f.follower_id AND u.is_deleted=FALSE
+      (SELECT COUNT(*) FROM follows f JOIN users u ON u.id=f.follower_id AND u.is_deleted=FALSE
        WHERE f.followed_id=$1 AND f.status='accepted') AS followers_count,
-      (SELECT COUNT(*)::int FROM follows f JOIN users u ON u.id=f.followed_id AND u.is_deleted=FALSE
+      (SELECT COUNT(*) FROM follows f JOIN users u ON u.id=f.followed_id AND u.is_deleted=FALSE
        WHERE f.follower_id=$1 AND f.status='accepted') AS following_count`, [userId]);
   return {
     followers_count: Number(r.rows[0]?.followers_count || 0),
@@ -366,7 +371,7 @@ app.post('/api/follows/:id/request', auth, asyncHandler(async (req, res) => {
     await query(`UPDATE follows SET status='accepted', updated_at=NOW() WHERE follower_id=$1 AND followed_id=$2`, [targetId, req.user.id]);
     await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at)
                  VALUES ($1,$2,'accepted',NOW())
-                 ON CONFLICT (follower_id, followed_id) DO UPDATE SET status='accepted', updated_at=NOW()`, [req.user.id, targetId]);
+                 ON DUPLICATE KEY UPDATE status='accepted', updated_at=NOW()`, [req.user.id, targetId]);
     emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
     emitToUsers([req.user.id], { type: 'follow_accepted', user_id: targetId });
     emitToUsers([req.user.id, targetId], { type: 'chats_changed' });
@@ -376,7 +381,7 @@ app.post('/api/follows/:id/request', auth, asyncHandler(async (req, res) => {
   const status = reverseStatus === 'accepted' ? 'accepted' : 'pending';
   await query(`INSERT INTO follows (follower_id, followed_id, status, updated_at)
                VALUES ($1,$2,$3,NOW())
-               ON CONFLICT (follower_id, followed_id) DO UPDATE SET status=EXCLUDED.status, updated_at=NOW()`, [req.user.id, targetId, status]);
+               ON DUPLICATE KEY UPDATE status=VALUES(status), updated_at=NOW()`, [req.user.id, targetId, status]);
 
   if (status === 'accepted') {
     emitToUsers([targetId], { type: 'follow_accepted', user_id: req.user.id });
@@ -400,7 +405,7 @@ app.post('/api/follows/:id/accept', auth, asyncHandler(async (req, res) => {
   const requesterId = Number(req.params.id);
   if (!requesterId || requesterId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
   const r = await query(`UPDATE follows SET status='accepted', updated_at=NOW()
-                         WHERE follower_id=$1 AND followed_id=$2 AND status='pending' RETURNING follower_id`, [requesterId, req.user.id]);
+                         WHERE follower_id=$1 AND followed_id=$2 AND status='pending'`, [requesterId, req.user.id]);
   if (!r.rowCount) return res.status(404).json({ error: 'Follow request not found.' });
   emitToUsers([requesterId], { type: 'follow_accepted', user_id: req.user.id });
   emitToUsers([req.user.id], { type: 'follow_accepted', user_id: requesterId });
@@ -485,7 +490,7 @@ app.get('/api/users/search', auth, asyncHandler(async (req, res) => {
   if (!q) return res.json({ users: [] });
   const r = await query(
     `SELECT id, username, nickname, pfp_url, status_text, last_seen FROM users
-     WHERE (username ILIKE $1 OR nickname ILIKE $1) AND id <> $2 AND is_deleted = FALSE
+     WHERE (LOWER(username) LIKE $1 OR LOWER(nickname) LIKE $1) AND id <> $2 AND is_deleted = FALSE
      ORDER BY username LIMIT 20`,
     [`%${q}%`, req.user.id]
   );
@@ -495,7 +500,7 @@ app.get('/api/users/search', auth, asyncHandler(async (req, res) => {
 app.post('/api/users/:id/block', auth, asyncHandler(async (req, res) => {
   const targetId = Number(req.params.id);
   if (!targetId || targetId === req.user.id) return res.status(400).json({ error: 'Invalid user.' });
-  await query(`INSERT INTO blocks (blocker_id, blocked_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [req.user.id, targetId]);
+  await query(`INSERT IGNORE INTO blocks (blocker_id, blocked_id) VALUES ($1,$2)`, [req.user.id, targetId]);
   res.json({ ok: true });
 }));
 
@@ -525,38 +530,11 @@ app.post('/api/reports', auth, asyncHandler(async (req, res) => {
 async function listChatsForUser(userId) {
   const r = await query(`
     SELECT c.id, c.type, c.name, c.created_at,
-      cm.cleared_at, cm.pin_hash IS NOT NULL AS locked, cm.chat_theme, cm.chat_wallpaper, cm.nickname_override,
+      cm.cleared_at, (cm.pin_hash IS NOT NULL) AS locked, cm.chat_theme, cm.chat_wallpaper, cm.nickname_override,
       (
-        SELECT json_build_object(
-          'id', u.id,
-          'username', CASE WHEN u.is_deleted THEN 'deleted_user' ELSE u.username END,
-          'nickname', CASE WHEN u.is_deleted THEN 'Unknown user' ELSE u.nickname END,
-          'pfp_url', CASE WHEN u.is_deleted THEN '' ELSE u.pfp_url END,
-          'status_text', CASE WHEN u.is_deleted THEN '' ELSE u.status_text END,
-          'last_seen', u.last_seen,
-          'is_deleted', u.is_deleted
-        )
-        FROM chat_members cm2 JOIN users u ON u.id=cm2.user_id
-        WHERE cm2.chat_id=c.id AND cm2.user_id <> $1
-        LIMIT 1
-      ) AS other_user,
-      (
-        SELECT json_build_object(
-          'id', m.id,
-          'content', m.content,
-          'kind', m.kind,
-          'attachment_name', m.attachment_name,
-          'created_at', m.created_at,
-          'user_id', m.user_id,
-          'deleted', m.deleted
-        )
-        FROM messages m WHERE m.chat_id=c.id
-        ORDER BY m.created_at DESC LIMIT 1
-      ) AS last_message,
-      (
-        SELECT COUNT(*)::int FROM messages m
+        SELECT COUNT(*) FROM messages m
         LEFT JOIN read_state rs ON rs.chat_id=c.id AND rs.user_id=$1
-        WHERE m.chat_id=c.id AND m.deleted=false AND m.id > COALESCE(rs.last_read_message_id,0)
+        WHERE m.chat_id=c.id AND m.deleted=FALSE AND m.id > COALESCE(rs.last_read_message_id,0)
           AND (cm.cleared_at IS NULL OR m.created_at > cm.cleared_at)
           AND m.user_id <> $1
       ) AS unread_count
@@ -572,7 +550,32 @@ async function listChatsForUser(userId) {
       ))
     ORDER BY COALESCE((SELECT MAX(created_at) FROM messages WHERE chat_id=c.id), c.created_at) DESC
   `, [userId]);
-  return r.rows;
+
+  const rows = r.rows;
+  for (const chat of rows) {
+    // other user (for DMs)
+    const o = await query(`
+      SELECT u.id,
+        CASE WHEN u.is_deleted THEN 'deleted_user' ELSE u.username END AS username,
+        CASE WHEN u.is_deleted THEN 'Unknown user' ELSE u.nickname END AS nickname,
+        CASE WHEN u.is_deleted THEN '' ELSE u.pfp_url END AS pfp_url,
+        CASE WHEN u.is_deleted THEN '' ELSE u.status_text END AS status_text,
+        u.last_seen, u.is_deleted
+      FROM chat_members cm2 JOIN users u ON u.id=cm2.user_id
+      WHERE cm2.chat_id=$1 AND cm2.user_id <> $2
+      LIMIT 1
+    `, [chat.id, userId]);
+    chat.other_user = o.rows[0] || null;
+
+    const lm = await query(`
+      SELECT id, content, kind, attachment_name, created_at, user_id, deleted
+      FROM messages WHERE chat_id=$1 ORDER BY created_at DESC, id DESC LIMIT 1
+    `, [chat.id]);
+    chat.last_message = lm.rows[0] || null;
+    chat.unread_count = Number(chat.unread_count || 0);
+    chat.locked = !!chat.locked;
+  }
+  return rows;
 }
 
 app.get('/api/chats', auth, asyncHandler(async (req, res) => {
@@ -595,10 +598,10 @@ app.post('/api/chats/dm', auth, asyncHandler(async (req, res) => {
   `, [req.user.id, targetId]);
   if (existing.rowCount) return res.json({ chat_id: existing.rows[0].id, existing: true });
 
-  const c = await query(`INSERT INTO chats (type, created_by) VALUES ('dm', $1) RETURNING id`, [req.user.id]);
-  const chatId = c.rows[0].id;
+  const c = await query(`INSERT INTO chats (type, created_by) VALUES ('dm', $1)`, [req.user.id]);
+  const chatId = c.insertId;
   await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member'), ($1,$3,'member')`, [chatId, req.user.id, targetId]);
-  await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2), ($1,$3) ON CONFLICT DO NOTHING`, [chatId, req.user.id, targetId]);
+  await query(`INSERT IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2), ($1,$3)`, [chatId, req.user.id, targetId]);
   emitToUsers([req.user.id, targetId], { type: 'chats_changed' });
   res.json({ chat_id: chatId, existing: false });
 }));
@@ -608,16 +611,16 @@ app.post('/api/chats/group', auth, asyncHandler(async (req, res) => {
   const memberIds = Array.isArray(req.body.member_ids) ? [...new Set(req.body.member_ids.map(Number).filter(n => n && n !== req.user.id))] : [];
   if (name.length < 2) return res.status(400).json({ error: 'Group name is required.' });
   if (memberIds.length < 1) return res.status(400).json({ error: 'Pick at least one member.' });
-  const c = await query(`INSERT INTO chats (type, name, created_by) VALUES ('group', $1, $2) RETURNING id`, [name, req.user.id]);
-  const chatId = c.rows[0].id;
+  const c = await query(`INSERT INTO chats (type, name, created_by) VALUES ('group', $1, $2)`, [name, req.user.id]);
+  const chatId = c.insertId;
   await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'owner')`, [chatId, req.user.id]);
-  await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [chatId, req.user.id]);
+  await query(`INSERT IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2)`, [chatId, req.user.id]);
   let added = 0;
   for (const id of memberIds) {
     const exists = await query(`SELECT id FROM users WHERE id=$1 AND is_deleted = FALSE`, [id]);
     if (exists.rowCount && await canTalk(req.user.id, id)) {
-      await query(`INSERT INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member') ON CONFLICT DO NOTHING`, [chatId, id]);
-      await query(`INSERT INTO read_state (chat_id, user_id) VALUES ($1,$2) ON CONFLICT DO NOTHING`, [chatId, id]);
+      await query(`INSERT IGNORE INTO chat_members (chat_id, user_id, role) VALUES ($1,$2,'member')`, [chatId, id]);
+      await query(`INSERT IGNORE INTO read_state (chat_id, user_id) VALUES ($1,$2)`, [chatId, id]);
       added++;
     }
   }
@@ -682,7 +685,7 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
     JOIN users u ON u.id=msg.user_id
     LEFT JOIN messages rm ON rm.id=msg.reply_to
     LEFT JOIN users ru ON ru.id=rm.user_id
-    WHERE msg.chat_id=$1 AND ($2::timestamptz IS NULL OR msg.created_at > $2)
+    WHERE msg.chat_id=$1 AND ($2 IS NULL OR msg.created_at > $2)
   `;
   if (before) { params.push(before); sql += ` AND msg.id < $${params.length}`; }
   sql += ` ORDER BY msg.id DESC LIMIT $3`;
@@ -691,8 +694,8 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   const ids = msgs.map(x => x.id);
   let reactions = [];
   if (ids.length) {
-    const rr = await query(`SELECT message_id, emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine
-                            FROM reactions WHERE message_id = ANY($1::int[]) GROUP BY message_id, emoji ORDER BY emoji ASC`, [ids, req.user.id]);
+    const rr = await query(`SELECT message_id, emoji, COUNT(*) as count, MAX(user_id = $2) as mine
+                            FROM reactions WHERE message_id IN ($1) GROUP BY message_id, emoji ORDER BY emoji ASC`, [ids, req.user.id]);
     reactions = rr.rows;
   }
   const byMsg = {};
@@ -702,7 +705,7 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   }
   // seen map: for messages sent by me, how many other members have read >= msg.id
   const seenRows = await query(`
-    SELECT m.id as message_id, COUNT(rs.user_id)::int as seen_count
+    SELECT m.id as message_id, COUNT(rs.user_id) as seen_count
     FROM messages m
     JOIN read_state rs ON rs.chat_id = m.chat_id AND rs.user_id <> m.user_id AND rs.last_read_message_id >= m.id
     JOIN users u ON u.id = rs.user_id AND u.is_deleted = FALSE
@@ -719,7 +722,7 @@ app.get('/api/chats/:id/messages', auth, asyncHandler(async (req, res) => {
   const prevRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, req.user.id]);
   const oldMax = Number(prevRead.rows[0]?.last_read_message_id || 0);
   await query(`INSERT INTO read_state (chat_id, user_id, last_read_message_id) VALUES ($1,$2, COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=$1),0))
-               ON CONFLICT (chat_id,user_id) DO UPDATE SET last_read_message_id=GREATEST(read_state.last_read_message_id, EXCLUDED.last_read_message_id)`, [chatId, req.user.id]);
+               ON DUPLICATE KEY UPDATE last_read_message_id=GREATEST(last_read_message_id, VALUES(last_read_message_id))`, [chatId, req.user.id]);
   const curRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, req.user.id]);
   if (Number(curRead.rows[0]?.last_read_message_id || 0) > oldMax) {
     const members = (await getChatMemberIds(chatId)).filter(id => id !== req.user.id);
@@ -788,10 +791,10 @@ app.post('/api/chats/:id/messages', auth, attachmentUpload.single('file'), async
 
   const r = await query(
     `INSERT INTO messages (chat_id, user_id, content, kind, attachment_url, attachment_name, attachment_mime, attachment_size, reply_to)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
     [chatId, req.user.id, finalContent, kind, attachment_url, attachment_name, attachment_mime, attachment_size, replyTo]
   );
-  const msgId = r.rows[0].id;
+  const msgId = r.insertId;
   const members = await getChatMemberIds(chatId);
   for (const uid of members) {
     const payload = await getMessagePayload(msgId, uid);
@@ -830,9 +833,10 @@ app.post('/api/messages/:id/pin', auth, asyncHandler(async (req, res) => {
   const id = Number(req.params.id);
   const msg = await canAccessMessage(req.user.id, id);
   if (!msg) return res.status(404).json({ error: 'Message not found.' });
-  const up = await query(`UPDATE messages SET pinned = NOT pinned WHERE id=$1 RETURNING *`, [id]);
+  await query(`UPDATE messages SET pinned = NOT pinned WHERE id=$1`, [id]);
+  const up = await query(`SELECT pinned FROM messages WHERE id=$1`, [id]);
   await emitMessageUpdate(id);
-  res.json({ ok: true, pinned: up.rows[0].pinned });
+  res.json({ ok: true, pinned: !!(up.rows[0] && up.rows[0].pinned) });
 }));
 
 app.post('/api/messages/:id/reactions', auth, asyncHandler(async (req, res) => {
@@ -845,14 +849,14 @@ app.post('/api/messages/:id/reactions', auth, asyncHandler(async (req, res) => {
   if (existing.rowCount) {
     await query(`DELETE FROM reactions WHERE id=$1`, [existing.rows[0].id]);
   } else {
-    await query(`INSERT INTO reactions (message_id, user_id, emoji) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, [id, req.user.id, emoji]);
+    await query(`INSERT IGNORE INTO reactions (message_id, user_id, emoji) VALUES ($1,$2,$3)`, [id, req.user.id, emoji]);
   }
   const members = await getChatMemberIds(msg.chat_id);
   for (const uid of members) {
-    const rr = await query(`SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY emoji ASC`, [id, uid]);
+    const rr = await query(`SELECT emoji, COUNT(*) as count, MAX(user_id = $2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY emoji ASC`, [id, uid]);
     emitToUsers([uid], { type: 'reaction_updated', chat_id: msg.chat_id, message_id: id, reactions: rr.rows });
   }
-  const rrMine = await query(`SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY emoji ASC`, [id, req.user.id]);
+  const rrMine = await query(`SELECT emoji, COUNT(*) as count, MAX(user_id = $2) as mine FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY emoji ASC`, [id, req.user.id]);
   res.json({ reactions: rrMine.rows });
 }));
 
@@ -948,11 +952,11 @@ async function getMessagePayload(messageId, viewerId = null) {
   const msg = r.rows[0];
   if (!msg) return null;
   const rr = await query(`
-    SELECT emoji, COUNT(*)::int as count, BOOL_OR(user_id=$2) as mine
+    SELECT emoji, COUNT(*) as count, MAX(user_id = $2) as mine
     FROM reactions WHERE message_id=$1 GROUP BY emoji ORDER BY COUNT(*) DESC, emoji ASC
   `, [messageId, viewerId || 0]);
   const seen = await query(`
-    SELECT COUNT(*)::int AS cnt FROM read_state rs
+    SELECT COUNT(*) AS cnt FROM read_state rs
     JOIN users u ON u.id = rs.user_id AND u.is_deleted = FALSE
     WHERE rs.chat_id=$1 AND rs.user_id <> $2 AND rs.last_read_message_id >= $3
   `, [msg.chat_id, msg.user_id, msg.id]);
@@ -1012,7 +1016,7 @@ wss.on('connection', (ws, req, user) => {
       const oldMax = Number(prevRead.rows[0]?.last_read_message_id || 0);
       await query(`INSERT INTO read_state (chat_id, user_id, last_read_message_id)
                    VALUES ($1,$2, COALESCE((SELECT MAX(id) FROM messages WHERE chat_id=$1),0))
-                   ON CONFLICT (chat_id,user_id) DO UPDATE SET last_read_message_id=GREATEST(read_state.last_read_message_id, EXCLUDED.last_read_message_id)`, [chatId, user.id]);
+                   ON DUPLICATE KEY UPDATE last_read_message_id=GREATEST(last_read_message_id, VALUES(last_read_message_id))`, [chatId, user.id]);
       const curRead = await query(`SELECT last_read_message_id FROM read_state WHERE chat_id=$1 AND user_id=$2`, [chatId, user.id]);
       if (Number(curRead.rows[0]?.last_read_message_id || 0) > oldMax) {
         const members = await getChatMemberIds(chatId);

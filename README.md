@@ -1,6 +1,6 @@
 # NetLearn (Coding Learning Platform + Real-time Chat)
 
-NetLearn looks like a coding learning platform on the public homepage, but after login it opens a real-time chat workspace (DMs + groups) built with Node.js, Express, WebSockets, and PostgreSQL.
+NetLearn looks like a coding learning platform on the public homepage, but after login it opens a real-time chat workspace (DMs + groups) built with Node.js, Express, WebSockets, and MySQL/MariaDB.
 
 ## Features
 
@@ -41,15 +41,15 @@ The interactive menu supports:
 Direct commands also work: `bash install.sh install|update|reinstall|fix|factory-reset|delete|status`.
 
 Environment support:
-- Ubuntu/Debian (`apt`) with `systemd` or `pg_ctlcluster`
+- Ubuntu/Debian (`apt`) with `systemd` or manual/background service mode
 - Fedora/RHEL (`dnf`/`yum`), Alpine (`apk`), Arch (`pacman`)
 - `proot-distro` / Termux containers without systemd
 - Docker containers with or without systemd (uses background process mode when systemd is unavailable)
 
 The installer will:
-- install Node.js 18+ and PostgreSQL when missing
+- install Node.js 18+ and MariaDB/MySQL when missing
 - pick free ports (defaults: app `8000`, DB `8001`)
-- configure PostgreSQL to listen on the selected DB port
+- configure MariaDB/MySQL to listen on the selected DB port
 - create DB/user and `.env`
 - install npm dependencies
 - create/start a `systemd` service when available, or run as a managed background process otherwise
@@ -58,7 +58,7 @@ The installer will:
 ## Manual Run (for development)
 
 1. Create `.env` from `.env.example` and set DB credentials/ports.
-2. Ensure PostgreSQL is running and accessible.
+2. Ensure MariaDB/MySQL is running and accessible.
 3. Install deps and start:
 
 ```bash

@@ -173,7 +173,7 @@ install_packages() {
   case "$mgr" in
     apt)
       run_root apt-get update -y
-      run_root apt-get install -y curl ca-certificates openssl git lsof procps
+      run_root apt-get install -y curl ca-certificates openssl git lsof procps iproute2
       if ! ensure_node; then
         info "Installing Node.js 20.x (NodeSource)..."
         if ! curl -fsSL https://deb.nodesource.com/setup_20.x | run_root bash -; then
@@ -181,43 +181,32 @@ install_packages() {
         fi
         run_root apt-get install -y nodejs npm || run_root apt-get install -y nodejs
       fi
-      run_root apt-get install -y postgresql postgresql-contrib || run_root apt-get install -y postgresql
+      run_root apt-get install -y mariadb-server mariadb-client || run_root apt-get install -y default-mysql-server default-mysql-client || run_root apt-get install -y mysql-server mysql-client || true
       ;;
     dnf)
-      run_root dnf install -y curl ca-certificates openssl git lsof procps-ng
+      run_root dnf install -y curl ca-certificates openssl git lsof procps-ng iproute
       if ! ensure_node; then
         curl -fsSL https://rpm.nodesource.com/setup_20.x | run_root bash - || true
         run_root dnf install -y nodejs npm || run_root dnf install -y nodejs
       fi
-      run_root dnf install -y postgresql-server postgresql || true
-      run_root postgresql-setup --initdb >/dev/null 2>&1 || true
+      run_root dnf install -y mariadb-server mariadb || run_root dnf install -y mysql-server mysql || true
       ;;
     yum)
-      run_root yum install -y curl ca-certificates openssl git lsof procps-ng
+      run_root yum install -y curl ca-certificates openssl git lsof procps-ng iproute
       if ! ensure_node; then
         curl -fsSL https://rpm.nodesource.com/setup_20.x | run_root bash - || true
         run_root yum install -y nodejs npm || run_root yum install -y nodejs
       fi
-      run_root yum install -y postgresql-server postgresql || true
-      run_root postgresql-setup initdb >/dev/null 2>&1 || true
+      run_root yum install -y mariadb-server mariadb || run_root yum install -y mysql-server mysql || true
       ;;
     apk)
-      run_root apk add --no-cache curl ca-certificates openssl git lsof procps nodejs npm postgresql postgresql-contrib
-      if [[ ! -d /var/lib/postgresql/data ]] || [[ -z "$(ls -A /var/lib/postgresql/data 2>/dev/null)" ]]; then
-        run_root mkdir -p /var/lib/postgresql/data
-        run_root chown -R postgres:postgres /var/lib/postgresql || true
-        run_root su - postgres -c "initdb -D /var/lib/postgresql/data" >/dev/null 2>&1 || true
-      fi
+      run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 nodejs npm mariadb mariadb-client || run_root apk add --no-cache curl ca-certificates openssl git lsof procps iproute2 nodejs npm mysql mysql-client
       ;;
     pacman)
-      run_root pacman -Sy --noconfirm curl ca-certificates openssl git lsof procps-ng nodejs npm postgresql
-      if [[ ! -d /var/lib/postgres/data ]] || [[ -z "$(ls -A /var/lib/postgres/data 2>/dev/null)" ]]; then
-        run_root chown -R postgres:postgres /var/lib/postgres || true
-        run_root su - postgres -c "initdb -D /var/lib/postgres/data" >/dev/null 2>&1 || true
-      fi
+      run_root pacman -Sy --noconfirm curl ca-certificates openssl git lsof procps-ng iproute2 nodejs npm mariadb || true
       ;;
     *)
-      err "Unsupported package manager. Install manually: Node.js 18+, PostgreSQL, git, curl, openssl."
+      err "Unsupported package manager. Install manually: Node.js 18+, MariaDB/MySQL, git, curl, openssl."
       exit 1
       ;;
   esac
@@ -226,185 +215,182 @@ install_packages() {
     err "Node.js/npm installation failed. Please install Node.js 18+ and re-run."
     exit 1
   fi
-  if ! have_cmd psql; then
-    err "PostgreSQL installation failed. Please install PostgreSQL and re-run."
+  if ! have_cmd mariadb && ! have_cmd mysql && ! have_cmd mariadbd && ! have_cmd mysqld; then
+    err "MariaDB/MySQL installation failed. Please install MariaDB or MySQL and re-run."
     exit 1
   fi
   log "Packages ready"
 }
 
-pg_data_dir() {
-  # Try to detect PGDATA
-  if [[ -n "${PGDATA:-}" ]] && [[ -d "$PGDATA" ]]; then echo "$PGDATA"; return; fi
-  if have_cmd pg_lsclusters; then
-    local ver cluster data
-    ver=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $1}' | head -n1)
-    cluster=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $2}' | head -n1)
-    data=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $6}' | head -n1)
-    if [[ -n "$data" ]]; then echo "$data"; return; fi
-  fi
-  for d in /var/lib/postgresql/*/main /var/lib/pgsql/data /var/lib/postgres/data /var/lib/postgresql/data; do
-    if [[ -d "$d" ]]; then echo "$d"; return; fi
+db_data_dir() {
+  for d in /var/lib/mysql /var/lib/mariadb /var/lib/mysql/data; do
+    if [[ -d "$d" ]]; then echo "$d"; return 0; fi
+  done
+  echo "/var/lib/mysql"
+}
+
+db_socket() {
+  for sock in /run/mysqld/mysqld.sock /var/run/mysqld/mysqld.sock /run/mariadb/mariadb.sock /var/lib/mysql/mysql.sock /tmp/mysql.sock; do
+    [[ -S "$sock" ]] && { echo "$sock"; return 0; }
   done
   echo ""
 }
 
-start_postgres() {
-  local db_port="$1"
-  step "Starting PostgreSQL (port ${db_port})"
+mysql_cmd() {
+  # prefer mariadb client, fallback to mysql
+  if have_cmd mariadb; then echo "mariadb"; return 0; fi
+  if have_cmd mysql; then echo "mysql"; return 0; fi
+  echo "mysql"
+}
 
-  if have_cmd pg_lsclusters; then
-    # Debian/Ubuntu cluster mode
-    local ver cluster conf hba
-    ver=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $1}' | head -n1)
-    cluster=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $2}' | head -n1)
-    if [[ -z "$ver" || -z "$cluster" ]]; then
-      ver=$(ls /usr/lib/postgresql/ 2>/dev/null | sort -V | tail -n1 || true)
-      cluster="main"
-      if [[ -n "$ver" ]]; then
-        run_root pg_createcluster "$ver" "$cluster" -p "$db_port" --start >/dev/null 2>&1 || true
-      fi
-      ver=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $1}' | head -n1)
-      cluster=$(pg_lsclusters --no-header 2>/dev/null | awk '{print $2}' | head -n1)
+mysqld_cmd() {
+  if have_cmd mariadbd; then echo "mariadbd"; return 0; fi
+  if have_cmd mysqld; then echo "mysqld"; return 0; fi
+  # common distro paths
+  for b in /usr/sbin/mariadbd /usr/sbin/mysqld /usr/bin/mariadbd /usr/bin/mysqld; do
+    [[ -x "$b" ]] && { echo "$b"; return 0; }
+  done
+  echo ""
+}
+
+mysql_install_db_cmd() {
+  if have_cmd mariadb-install-db; then echo "mariadb-install-db"; return 0; fi
+  if have_cmd mysql_install_db; then echo "mysql_install_db"; return 0; fi
+  for b in /usr/bin/mariadb-install-db /usr/bin/mysql_install_db; do
+    [[ -x "$b" ]] && { echo "$b"; return 0; }
+  done
+  echo ""
+}
+
+start_mysql() {
+  local db_port="$1"
+  step "Configuring and starting MariaDB/MySQL on port ${db_port}"
+
+  local data_dir conf_dir conf_file run_dir sock
+  data_dir="$(db_data_dir)"
+  run_dir="/run/mysqld"
+  [[ -d /run/mariadb ]] && run_dir="/run/mariadb"
+  conf_dir="/etc/mysql/mariadb.conf.d"
+  [[ -d "$conf_dir" ]] || conf_dir="/etc/mysql/conf.d"
+  [[ -d "$conf_dir" ]] || conf_dir="/etc/my.cnf.d"
+  [[ -d "$conf_dir" ]] || conf_dir="/etc/mysql"
+  run_root mkdir -p "$conf_dir" "$run_dir" 2>/dev/null || true
+
+  conf_file="$conf_dir/99-netlearn.cnf"
+  run_root bash -c "cat > '$conf_file'" <<CONF
+[mysqld]
+bind-address = 127.0.0.1
+port = ${db_port}
+datadir = ${data_dir}
+skip-name-resolve = 1
+character-set-server = utf8mb4
+collation-server = utf8mb4_unicode_ci
+max_connections = 50
+CONF
+
+  # Ensure data dir exists and initialized
+  run_root mkdir -p "$data_dir" 2>/dev/null || true
+  if [[ ! -d "$data_dir/mysql" ]] && [[ ! -d "$data_dir/mariadb" ]]; then
+    local init_cmd; init_cmd="$(mysql_install_db_cmd)"
+    if [[ -n "$init_cmd" ]]; then
+      info "Initializing MariaDB data directory..."
+      run_root "$init_cmd" --user=mysql --datadir="$data_dir" >/dev/null 2>&1 || run_root "$init_cmd" --datadir="$data_dir" >/dev/null 2>&1 || true
     fi
-    if [[ -z "$ver" || -z "$cluster" ]]; then
-      err "Could not detect/create a PostgreSQL cluster."
+  fi
+  # ownership
+  if id -u mysql >/dev/null 2>&1; then
+    run_root chown -R mysql:mysql "$data_dir" "$run_dir" 2>/dev/null || true
+  fi
+
+  if [[ "$HAS_SYSTEMD" == "true" ]]; then
+    run_root systemctl enable mariadb >/dev/null 2>&1 || run_root systemctl enable mysql >/dev/null 2>&1 || run_root systemctl enable mysqld >/dev/null 2>&1 || true
+    run_root systemctl restart mariadb >/dev/null 2>&1 || run_root systemctl restart mysql >/dev/null 2>&1 || run_root systemctl restart mysqld >/dev/null 2>&1 || true
+  else
+    # manual/background mode (proot/docker)
+    local mysqld; mysqld="$(mysqld_cmd)"
+    if [[ -z "$mysqld" ]]; then
+      err "Could not find mysqld/mariadbd binary."
       exit 1
     fi
-    conf="/etc/postgresql/${ver}/${cluster}/postgresql.conf"
-    hba="/etc/postgresql/${ver}/${cluster}/pg_hba.conf"
-    if [[ -f "$conf" ]]; then
-      run_root sed -i "s/^#\?port\s*=.*/port = ${db_port}/" "$conf" || true
-      run_root sed -i "s/^#\?listen_addresses\s*=.*/listen_addresses = '127.0.0.1,localhost'/" "$conf" || true
+    # stop any existing instance we started
+    if [[ -f /tmp/netlearn-mysql.pid ]]; then
+      local oldpid; oldpid="$(cat /tmp/netlearn-mysql.pid 2>/dev/null || true)"
+      [[ -n "$oldpid" ]] && kill "$oldpid" 2>/dev/null || true
+      rm -f /tmp/netlearn-mysql.pid
     fi
-    if [[ -f "$hba" ]] && ! grep -q "netlearn_local_auth" "$hba"; then
-      run_root bash -c "cat >> '$hba'" <<HBA
+    # also try to stop via mysqladmin
+    local mclient; mclient="$(mysql_cmd)"
+    if have_cmd mysqladmin; then
+      mysqladmin --protocol=socket shutdown >/dev/null 2>&1 || true
+    fi
 
-# netlearn_local_auth
-host    ${DB_NAME}   ${DB_USER}   127.0.0.1/32                 scram-sha-256
-host    ${DB_NAME}   ${DB_USER}   ::1/128                      scram-sha-256
-HBA
-    fi
-    if [[ "$HAS_SYSTEMD" == "true" ]]; then
-      run_root systemctl restart "postgresql@${ver}-${cluster}" >/dev/null 2>&1 || run_root systemctl restart postgresql >/dev/null 2>&1 || true
+    # start in background
+    if id -u mysql >/dev/null 2>&1 && [[ "$(id -u)" == "0" ]]; then
+      run_root su -s /bin/sh mysql -c "nohup '$mysqld' --datadir='$data_dir' --port=${db_port} --bind-address=127.0.0.1 --socket='${run_dir}/mysqld.sock' --pid-file='${run_dir}/mysqld.pid' --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/tmp/netlearn-mysql.log 2>&1 & echo \$!" > /tmp/netlearn-mysql.pid 2>/dev/null || true
     else
-      run_root pg_ctlcluster "$ver" "$cluster" restart >/dev/null 2>&1 || run_root pg_ctlcluster "$ver" "$cluster" start >/dev/null 2>&1 || true
-    fi
-  else
-    # Generic / alpine / arch / proot / container
-    local data conf hba
-    data="$(pg_data_dir)"
-    if [[ -z "$data" ]]; then
-      # try init locations
-      for d in /var/lib/postgresql/data /var/lib/pgsql/data /var/lib/postgres/data; do
-        if [[ -d "$(dirname "$d")" ]]; then
-          run_root mkdir -p "$d"
-          run_root chown -R postgres:postgres "$(dirname "$d")" || true
-          run_root su - postgres -c "initdb -D '$d'" >/dev/null 2>&1 || true
-          data="$d"; break
-        fi
-      done
-    fi
-    conf=""
-    hba=""
-    if [[ -n "$data" ]]; then
-      [[ -f "$data/postgresql.conf" ]] && conf="$data/postgresql.conf"
-      [[ -f "$data/pg_hba.conf" ]] && hba="$data/pg_hba.conf"
-    fi
-    [[ -z "$conf" ]] && conf=$(find /etc/postgresql /var/lib/pgsql /var/lib/postgres /var/lib/postgresql -name postgresql.conf 2>/dev/null | head -n1 || true)
-    [[ -z "$hba" ]] && hba=$(find /etc/postgresql /var/lib/pgsql /var/lib/postgres /var/lib/postgresql -name pg_hba.conf 2>/dev/null | head -n1 || true)
-
-    if [[ -n "$conf" ]]; then
-      run_root sed -i "s/^#\?port\s*=.*/port = ${db_port}/" "$conf" || true
-      run_root sed -i "s/^#\?listen_addresses\s*=.*/listen_addresses = '127.0.0.1,localhost'/" "$conf" || true
-    fi
-    if [[ -n "$hba" ]] && ! grep -q "netlearn_local_auth" "$hba"; then
-      run_root bash -c "cat >> '$hba'" <<HBA
-
-# netlearn_local_auth
-host    ${DB_NAME}   ${DB_USER}   127.0.0.1/32                 scram-sha-256
-host    ${DB_NAME}   ${DB_USER}   ::1/128                      scram-sha-256
-HBA
-    fi
-
-    if [[ "$HAS_SYSTEMD" == "true" ]]; then
-      run_root systemctl enable postgresql >/dev/null 2>&1 || true
-      run_root systemctl restart postgresql >/dev/null 2>&1 || run_root systemctl restart postgresql* >/dev/null 2>&1 || true
-    else
-      # pg_ctl/manual mode (proot, docker without systemd)
-      local pg_bin=""
-      pg_bin="$(command -v postgres 2>/dev/null || true)"
-      if [[ -z "$pg_bin" ]]; then
-        pg_bin="$(find /usr/lib/postgresql -name postgres -type f 2>/dev/null | sort -V | tail -n1 || true)"
-      fi
-      local ctl_bin=""
-      ctl_bin="$(command -v pg_ctl 2>/dev/null || true)"
-      if [[ -z "$ctl_bin" ]]; then
-        ctl_bin="$(find /usr/lib/postgresql -name pg_ctl -type f 2>/dev/null | sort -V | tail -n1 || true)"
-      fi
-
-      # ensure runtime dir
-      run_root mkdir -p /run/postgresql 2>/dev/null || true
-      run_root chown postgres:postgres /run/postgresql 2>/dev/null || true
-
-      if [[ -n "$data" && -n "$ctl_bin" ]]; then
-        run_root su - postgres -c "'$ctl_bin' -D '$data' -o '-p ${db_port}' -w restart" >/dev/null 2>&1 \
-          || run_root su - postgres -c "'$ctl_bin' -D '$data' -o '-p ${db_port}' -w start" >/dev/null 2>&1 \
-          || true
-      fi
-      # last resort: postgres binary background
-      if ! pg_is_ready "$db_port"; then
-        if [[ -n "$data" && -n "$pg_bin" ]]; then
-          run_root su - postgres -c "nohup '$pg_bin' -D '$data' -p ${db_port} >/tmp/netlearn-postgres.log 2>&1 &" || true
-        fi
-      fi
+      nohup "$mysqld" --datadir="$data_dir" --port=${db_port} --bind-address=127.0.0.1 --socket='${run_dir}/mysqld.sock' --pid-file='${run_dir}/mysqld.pid' --user=root --character-set-server=utf8mb4 --collation-server=utf8mb4_unicode_ci >/tmp/netlearn-mysql.log 2>&1 & echo $! > /tmp/netlearn-mysql.pid
     fi
   fi
 
   # wait for readiness
   for i in $(seq 1 30); do
-    if pg_is_ready "$db_port"; then
-      log "PostgreSQL is ready"
+    if mysql_is_ready "$db_port"; then
+      log "MariaDB/MySQL is ready"
       return 0
     fi
     sleep 1
   done
-  warn "PostgreSQL did not confirm readiness on port ${db_port}. Continuing (it may still be starting)..."
+  warn "MariaDB/MySQL did not confirm readiness on port ${db_port}. Continuing (it may still be starting)..."
+  warn "Check /tmp/netlearn-mysql.log if connection fails."
 }
 
-pg_is_ready() {
+mysql_is_ready() {
   local port="$1"
-  if have_cmd pg_isready; then
-    run_root su - postgres -c "pg_isready -h 127.0.0.1 -p ${port}" >/dev/null 2>&1 && return 0
+  local client; client="$(mysql_cmd)"
+  if have_cmd "$client"; then
+    "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot -e "SELECT 1" >/dev/null 2>&1 && return 0
+    local sock; sock="$(db_socket)"
+    if [[ -n "$sock" ]]; then
+      "$client" --socket="$sock" -uroot -e "SELECT 1" >/dev/null 2>&1 && return 0
+    fi
+    "$client" -uroot -e "SELECT 1" >/dev/null 2>&1 && return 0
   fi
-  run_root su - postgres -c "psql -p ${port} -c 'SELECT 1'" >/dev/null 2>&1 && return 0
   return 1
 }
 
-psql_as_postgres() {
+mysql_exec_root() {
   local port="$1"; shift
-  run_root su - postgres -c "psql -p ${port} -v ON_ERROR_STOP=1 $*"
+  local client; client="$(mysql_cmd)"
+  local sock; sock="$(db_socket)"
+  # Try TCP root no-pass first
+  if "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot -e "SELECT 1" >/dev/null 2>&1; then
+    "$client" --protocol=tcp -h 127.0.0.1 -P "$port" -uroot "$@"
+    return $?
+  fi
+  # Try socket
+  if [[ -n "$sock" ]] && "$client" --socket="$sock" -uroot -e "SELECT 1" >/dev/null 2>&1; then
+    "$client" --socket="$sock" -uroot "$@"
+    return $?
+  fi
+  # Fallback: plain root
+  "$client" -uroot "$@"
 }
 
 create_db_and_user() {
   local db_port="$1" db_password="$2"
   step "Configuring database"
-  # create role (explicit check avoids accidentally running CREATE after a failed ALTER)
-  local role_exists
-  role_exists="$(run_root su - postgres -c "psql -p ${db_port} -tAc \"SELECT 1 FROM pg_roles WHERE rolname='${DB_USER}'\"" 2>/dev/null || true)"
-  if [[ "$role_exists" == "1" ]]; then
-    run_root su - postgres -c "psql -p ${db_port} -v ON_ERROR_STOP=1 -c \"ALTER ROLE ${DB_USER} WITH LOGIN PASSWORD '${db_password}';\"" >/dev/null
-  else
-    run_root su - postgres -c "psql -p ${db_port} -v ON_ERROR_STOP=1 -c \"CREATE ROLE ${DB_USER} LOGIN PASSWORD '${db_password}';\"" >/dev/null
-  fi
-
-  # create db
-  if run_root su - postgres -c "psql -p ${db_port} -tAc \"SELECT 1 FROM pg_database WHERE datname='${DB_NAME}'\"" | grep -q 1; then
-    run_root su - postgres -c "psql -p ${db_port} -c \"ALTER DATABASE ${DB_NAME} OWNER TO ${DB_USER};\"" >/dev/null 2>&1 || true
-  else
-    run_root su - postgres -c "psql -p ${db_port} -c \"CREATE DATABASE ${DB_NAME} OWNER ${DB_USER};\"" >/dev/null
-  fi
-  run_root su - postgres -c "psql -p ${db_port} -c \"GRANT ALL PRIVILEGES ON DATABASE ${DB_NAME} TO ${DB_USER};\"" >/dev/null 2>&1 || true
+  local esc_pass
+  esc_pass="${db_password//\'/\'\'}"
+  mysql_exec_root "$db_port" <<SQL
+CREATE DATABASE IF NOT EXISTS \`${DB_NAME}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER IF NOT EXISTS '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${esc_pass}';
+ALTER USER '${DB_USER}'@'127.0.0.1' IDENTIFIED BY '${esc_pass}';
+CREATE USER IF NOT EXISTS '${DB_USER}'@'localhost' IDENTIFIED BY '${esc_pass}';
+ALTER USER '${DB_USER}'@'localhost' IDENTIFIED BY '${esc_pass}';
+GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'127.0.0.1';
+GRANT ALL PRIVILEGES ON \`${DB_NAME}\`.* TO '${DB_USER}'@'localhost';
+FLUSH PRIVILEGES;
+SQL
   log "Database ${DB_NAME} ready"
 }
 
@@ -483,7 +469,7 @@ install_systemd_service() {
   cat > "/tmp/${SERVICE_NAME}.service" <<SERVICE
 [Unit]
 Description=NetLearn Chat App
-After=network.target postgresql.service
+After=network.target mariadb.service mysql.service mysqld.service
 Wants=network.target
 
 [Service]
@@ -625,7 +611,7 @@ do_install() {
   app_port="$(echo "$ports" | awk '{print $1}')"
   db_port="$(echo "$ports" | awk '{print $2}')"
 
-  start_postgres "$db_port"
+  start_mysql "$db_port"
 
   local db_password
   db_password="$(read_env_value DB_PASSWORD "$APP_DIR/.env")"
@@ -682,7 +668,7 @@ do_update() {
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
   [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
 
-  start_postgres "$db_port"
+  start_mysql "$db_port"
   create_db_and_user "$db_port" "$db_password"
   write_env_file "$app_port" "$db_port" "$db_password" "$secret"
   install_node_deps
@@ -708,7 +694,7 @@ do_reinstall() {
   secret="$(read_env_value SESSION_SECRET "$APP_DIR/.env")"
   [[ -z "$db_password" ]] && db_password="netlearn_$(random_secret | cut -c1-16)"
 
-  start_postgres "$db_port"
+  start_mysql "$db_port"
   create_db_and_user "$db_port" "$db_password"
   write_env_file "$app_port" "$db_port" "$db_password" "$secret"
   install_node_deps
@@ -732,8 +718,8 @@ do_fix() {
   fi
 
   local mgr; mgr="$(detect_pkg_mgr)"
-  # ensure node/postgres exist
-  if ! have_cmd node || ! have_cmd psql; then
+  # ensure node/mysql exist
+  if ! have_cmd node || { ! have_cmd mariadb && ! have_cmd mysql && ! have_cmd mariadbd && ! have_cmd mysqld; }; then
     install_packages "$mgr"
   fi
 
@@ -753,7 +739,7 @@ do_fix() {
   mkdir -p "$APP_DIR/public/uploads"
   chmod 755 "$APP_DIR/public/uploads" 2>/dev/null || true
 
-  start_postgres "$db_port"
+  start_mysql "$db_port"
   create_db_and_user "$db_port" "$db_password"
   write_env_file "$app_port" "$db_port" "$db_password" "$secret"
 
@@ -798,11 +784,15 @@ do_factory_reset() {
   fi
   stop_app_process || true
 
-  start_postgres "$db_port"
+  start_mysql "$db_port"
 
   info "Resetting database..."
-  run_root su - postgres -c "psql -p ${db_port} -c \"DROP DATABASE IF EXISTS ${DB_NAME};\"" >/dev/null 2>&1 || true
-  run_root su - postgres -c "psql -p ${db_port} -c \"DROP ROLE IF EXISTS ${DB_USER};\"" >/dev/null 2>&1 || true
+  mysql_exec_root "$db_port" <<SQL || true
+DROP DATABASE IF EXISTS \`${DB_NAME}\`;
+DROP USER IF EXISTS '${DB_USER}'@'127.0.0.1';
+DROP USER IF EXISTS '${DB_USER}'@'localhost';
+FLUSH PRIVILEGES;
+SQL
   create_db_and_user "$db_port" "$db_password"
 
   info "Clearing uploads..."
@@ -841,13 +831,17 @@ do_delete() {
   fi
   stop_app_process || true
 
-  printf "  Also delete PostgreSQL database '${DB_NAME}' and user '${DB_USER}'? [y/N]: "
+  printf "  Also delete MariaDB/MySQL database '${DB_NAME}' and user '${DB_USER}'? [y/N]: "
   read -r dbconfirm || true
   if [[ "$dbconfirm" =~ ^[Yy]$ ]]; then
     local db_port
     db_port="$(read_env_value DB_PORT "$APP_DIR/.env")"; [[ -z "$db_port" ]] && db_port="$DB_PORT_DEFAULT"
-    run_root su - postgres -c "psql -p ${db_port} -c \"DROP DATABASE IF EXISTS ${DB_NAME};\"" >/dev/null 2>&1 || warn "Could not drop database."
-    run_root su - postgres -c "psql -p ${db_port} -c \"DROP ROLE IF EXISTS ${DB_USER};\"" >/dev/null 2>&1 || warn "Could not drop DB user."
+    mysql_exec_root "$db_port" <<SQL >/dev/null 2>&1 || warn "Could not drop database/user."
+DROP DATABASE IF EXISTS \\`${DB_NAME}\\`;
+DROP USER IF EXISTS '${DB_USER}'@'127.0.0.1';
+DROP USER IF EXISTS '${DB_USER}'@'localhost';
+FLUSH PRIVILEGES;
+SQL
     log "Database/user removed (if present)."
   fi
 

@@ -2,7 +2,7 @@
   "name": "netlearn-chat",
   "version": "1.0.0",
   "private": true,
-  "description": "NetLearn - coding learning platform with real-time chat",
+  "description": "NetLearn - coding learning platform with real-time chat (MySQL/MariaDB)",
   "main": "server/index.js",
   "scripts": {
     "start": "node server/index.js",
@@ -10,13 +10,11 @@
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
-    "connect-pg-simple": "^9.0.1",
     "dotenv": "^16.4.5",
     "express": "^4.19.2",
-    "express-session": "^1.18.0",
     "helmet": "^7.1.0",
     "multer": "^1.4.5-lts.1",
-    "pg": "^8.12.0",
-    "ws": "^8.17.1"
+    "ws": "^8.17.1",
+    "mysql2": "^3.11.3"
   }
 }
