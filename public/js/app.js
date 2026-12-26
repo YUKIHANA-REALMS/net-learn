@@ -2071,19 +2071,36 @@
   // --- Init ---
   async function init() {
     bindNavigation();
-    await loadMe();
-    await Promise.all([loadDeleteQuestions(), loadFollowRequests(), loadFriends()]);
+    showView('home'); // land on Home instantly
+
+    // Render cached user immediately so UI feels instant while fresh data loads.
+    const cached = sessionStorage.getItem('netlearn_user');
+    if (cached) {
+      try {
+        state.me = JSON.parse(cached);
+        applyMe();
+        applyTheme(state.me.theme_pref || 'dark');
+      } catch {}
+    }
+
+    // Load fresh session/data in background (never block Home).
+    const mePromise = loadMe().then(() => {
+      renderProfilePage();
+      Promise.allSettled([loadFollowRequests(), loadFriends(), loadDeleteQuestions()]);
+    }).catch(() => { /* loadMe handles redirect on invalid session */ });
+
     connectWs();
-    await loadChats();
-    renderProfilePage();
-    showView('home');
+    loadChats().catch((e) => console.error('loadChats failed', e));
+    // Keep Home visible regardless of background load timing.
+    await mePromise;
+    if (state.currentView !== 'home' && !state.activeChatId) showView('home');
   }
 
   // chat theme applied in updateChatHeader()
 
   init().catch(err => {
     console.error(err);
-    toast('Failed to load workspace.', 'error');
+    // Don't block the UI; Home is already visible.
   });
 
 })();

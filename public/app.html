@@ -12,7 +12,7 @@
 <body class="theme-dark">
   <div class="app" id="app">
     <!-- Sidebar / Chats list -->
-    <aside class="sidebar" id="sidebar" data-view-panel="chats">
+    <aside class="sidebar hidden" id="sidebar" data-view-panel="chats">
       <div class="sidebar-top">
         <div class="workspace-brand">
           <span class="brand-mark small">&lt;/&gt;</span>
@@ -71,7 +71,7 @@
     <div class="sidebar-overlay" id="sidebarOverlay"></div>
 
     <!-- Main chat area -->
-    <main class="main" data-view-panel="chats">
+    <main class="main hidden" data-view-panel="chats">
       <header class="chat-header">
         <button class="icon-btn mobile-only" id="openSidebarBtn" aria-label="Open chats">
           <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17" x2="20" y2="17"/></svg>
@@ -170,7 +170,7 @@
     </main>
 
     <!-- Home view: learning games & beginner notes only -->
-    <section class="view-panel hidden" id="homeView" data-view-panel="home">
+    <section class="view-panel" id="homeView" data-view-panel="home">
       <div class="view-header home-header">
         <div>
           <p class="view-eyebrow">NetLearn Playground</p>
@@ -529,6 +529,6 @@
   </div>
 
   <script src="/js/games.js?v=4"></script>
-  <script src="/js/app.js?v=20"></script>
+  <script src="/js/app.js?v=21"></script>
 </body>
 </html>

@@ -1,12 +1,9 @@
 (() => {
   const token = sessionStorage.getItem('netlearn_token');
-  // If already logged in, go to app
+  // If already logged in, go to app immediately (app validates session).
   if (token) {
-    // quick validate
-    fetch('/api/auth/me', { headers: { Authorization: 'Bearer ' + token } })
-      .then(r => r.ok ? r.json() : Promise.reject())
-      .then(() => { window.location.href = '/app'; })
-      .catch(() => { sessionStorage.removeItem('netlearn_token'); sessionStorage.removeItem('netlearn_user'); });
+    window.location.replace('/app');
+    return;
   }
 
   const modal = document.getElementById('authModal');
